@@ -392,7 +392,7 @@ final class WAVCapture: @unchecked Sendable {
             guard !closed else { throw EngineError(message: "录音已经结束。") }
             closed = true
             if onPreviewChunk != nil && !previewPending.isEmpty && !previewPreRoll.isEmpty {
-                previewPending.insert(contentsOf: previewPreRoll, at: 0)
+                previewPending.append(contentsOf: previewPreRoll)
             }
             let tailPreviewPcm16: Data? = (onPreviewChunk != nil && !previewPending.isEmpty)
                 ? Self.encodePCM16LE(previewPending[...])
