@@ -200,6 +200,36 @@ index 309fa5a..857ee7f 100644
              // 日语也是插件（11-11）：开着日语的老用户升级时自动装上，轻量版缺的引擎马上补下载。
              com.kingzcheung.xime.settings.JapanesePlugin.migrateOnce(this@XimeApplication)
          }
+diff --git a/app/src/main/java/com/kingzcheung/xime/service/EditorInputPreparation.kt b/app/src/main/java/com/kingzcheung/xime/service/EditorInputPreparation.kt
+index e6eab83..9100ebf 100644
+--- a/app/src/main/java/com/kingzcheung/xime/service/EditorInputPreparation.kt
++++ b/app/src/main/java/com/kingzcheung/xime/service/EditorInputPreparation.kt
+@@ -21,9 +21,13 @@ internal class EditorInputPreparation(private val service: XimeInputMethodServic
+             if (engine.isMaintaining()) return@postRimeJob
+             val available = engine.getAvailableSchemas().toList()
+             val saved = SettingsPreferences.getCurrentSchema(service)
+-            // 横竖屏分开记布局：这个方向记的条目（横屏 26 键、竖屏九键），关着时就是 saved。
+-            val stored = if (service.editorInputPolicy.scoped) saved
+-                else OrientationLayouts.prepared(service, saved, InputModes.available(service.uiState.value.schemas))
++            // 横竖屏分开记布局（显式开启时优先）；否则按宽窄屏分开记布局（窄屏默认九键、大屏默认 26 键）。
++            val entries = InputModes.available(service.uiState.value.schemas)
++            val stored = when {
++                service.editorInputPolicy.scoped -> saved
++                OrientationLayouts.isEnabled(service) -> OrientationLayouts.prepared(service, saved, entries)
++                else -> dev.yanmo.ime.YanmoLargeScreenPrefs.preparedSchema(service, saved, entries)
++            }
+             val selectable = selectableWithStored(stored, available, { SchemaManager.getEnabledSchemas(service) },
+                 ::isHandwritingSchema) { SchemaManager.isSchemaCompiled(service, it) }
+             val policy = service.editorInputPolicy
+@@ -59,7 +63,7 @@ internal class EditorInputPreparation(private val service: XimeInputMethodServic
+                 if (target != saved && !policy.scoped) SettingsPreferences.setCurrentSchema(service, target)
+                 // 换了方向的条目时，该语言的选中条目也跟着换，语言键切回来、菜单里打勾的都是它。
+                 if (stored != saved && target == stored && !policy.scoped) InputModes.selectProfile(service, target,
+-                    InputModes.languageOf(target, service.uiState.value.schemas))
++                    InputModes.languageOf(target, service.uiState.value.schemas), recordWidthSlot = false)
+                 val refreshName = service.uiState.value.currentSchemaId != target || service.uiState.value.schemas.isEmpty() ||
+                     service.schemaNameStale
+                 service.schemaNameStale = false
 diff --git a/app/src/main/java/com/kingzcheung/xime/service/ImeKeyboardCallbacks.kt b/app/src/main/java/com/kingzcheung/xime/service/ImeKeyboardCallbacks.kt
 index 817961d..68fe011 100644
 --- a/app/src/main/java/com/kingzcheung/xime/service/ImeKeyboardCallbacks.kt
@@ -373,7 +403,7 @@ index 031d2d0..0e0aa37 100644
          service.keyRouter.postRimeJob {
              try {
 diff --git a/app/src/main/java/com/kingzcheung/xime/service/XimeInputMethodService.kt b/app/src/main/java/com/kingzcheung/xime/service/XimeInputMethodService.kt
-index e819227..b87a4b9 100644
+index e819227..de94080 100644
 --- a/app/src/main/java/com/kingzcheung/xime/service/XimeInputMethodService.kt
 +++ b/app/src/main/java/com/kingzcheung/xime/service/XimeInputMethodService.kt
 @@ -319,6 +319,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
@@ -388,7 +418,15 @@ index e819227..b87a4b9 100644
      internal val candidateState = mutableStateOf(CandidateState())
      internal val glideCandidatePreview = mutableStateOf("")
      internal val glideRimePreview = mutableStateOf<com.kingzcheung.xime.rime.RimeProcessResult?>(null)
-@@ -1118,12 +1123,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+@@ -397,6 +402,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+         if (fixedBottomInsetPxState.value == bottomInsetPxState.value) maxOf(fixedDp, visibleBarDp) else fixedDp
+     // Connection changes must also recompose the full screen keyboard when compact stays false.
+     private var hardwareKeyboardDisplay by mutableStateOf(HardwareKeyboardDisplayState())
++    private var lastScreenWide: Boolean? = null
+     private var settingsPreviewEditor by mutableStateOf(false)
+     private var settingsPreviewPanel by mutableStateOf<KeyboardPanelLaunch.Panel?>(null)
+     private var settingsExample by mutableStateOf(KeyboardPanelLaunch.Example.Keyboard)
+@@ -1118,12 +1124,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
          saveDarkModePreference(newMode)
      }
      
@@ -403,7 +441,7 @@ index e819227..b87a4b9 100644
                          android.content.res.Configuration.UI_MODE_NIGHT_MASK
                  nightModeFlags == android.content.res.Configuration.UI_MODE_NIGHT_YES
              }
-@@ -1144,15 +1149,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+@@ -1144,15 +1150,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
              delay(5_000)
              runCatching { FileLogger.w("InputInventory", InputInventory.describe(this@XimeInputMethodService)) }
          }
@@ -419,7 +457,7 @@ index e819227..b87a4b9 100644
          // 允许 IME 窗口绘制到摄像头挖孔/刘海区域（横屏时背景覆盖全屏）
          window.window?.attributes?.layoutInDisplayCutoutMode =
              android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-@@ -2221,7 +2217,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+@@ -2221,7 +2218,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                      // 切回手写、从工具栏或语音悬浮条回到键盘时按上次的全屏/半屏打开；收起状态下不动。
                      else if (isInputViewShown) restoreHandwritingFullscreen()
                  }
@@ -428,7 +466,7 @@ index e819227..b87a4b9 100644
                  val roundedKeyboardBottom = com.kingzcheung.xime.ui.keyboard.rememberRoundedKeyboardBottom()
                  // 「柔化顶部边缘」只给固定键盘、顶部直角时（顶部圆角的缺口里没法渐变；设置页两者互锁）。
                  val softTopEdge = com.kingzcheung.xime.ui.keyboard.rememberGlassSoftTopEdge()
-@@ -2946,6 +2942,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+@@ -2946,6 +2943,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                  dockTarget = if (state.isFloatingMode && !state.showKeyboardResize && !handwritingExpanded)
                                      resolveKeyboardDockTarget(inputWindowWidthDp, state) else null,
                                  viewModel = keyboardViewModel,
@@ -436,7 +474,38 @@ index e819227..b87a4b9 100644
                                  state = if (sampleLayout == null) kbState else kbState.copy(currentSchemaId = sampleLayout,
                                      isAsciiMode = sampleLayout == com.kingzcheung.xime.settings.InputModes.ENGLISH ||
                                          (settingsExample == KeyboardPanelLaunch.Example.Letters && sampleLayout == kbState.currentSchemaId && kbState.isAsciiMode)),
-@@ -3672,11 +3669,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+@@ -3143,11 +3141,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+             SettingsPreferences.getSplitGapFraction(this, landscape), availableWidthDp.toFloat(),
+             com.kingzcheung.xime.ui.keyboard.SplitKeyboardGeometry.gutterDp(floating),
+             physicalMetrics?.dpFromMillimeters(com.kingzcheung.xime.ui.keyboard.CALIBRATED_QWERTY_PITCH_MM)) else 0.1f
++        val customSize = !reset && (preview || savedWidth > 0 || KeyboardHeightProfiles.hasSavedHeight(this, floating, landscape))
++        val effectiveKind = dev.yanmo.ime.YanmoLargeScreen.effectiveAspectLayoutKind(
++            state.inputProfile.layout.kind, state.isAsciiMode, availableWidthDp, floating)
++        if (!floating && !split && !customSize && !state.isAsciiMode &&
++            state.inputProfile.layout.kind == com.kingzcheung.xime.settings.LayoutKind.T9) {
++            val baselineDefaults = letterKeyboardDefaults(
++                state.inputProfile, availableHeight, isAsciiMode = true, floating = false,
++                split = false, physicalMetrics = physicalMetrics, maximumHeightDp = maximumHeight,
++            )
++            if (baselineDefaults != null) {
++                return dev.yanmo.ime.YanmoLargeScreen.resolveUnifiedFixedT9Size(
++                    availableWidthDp,
++                    com.kingzcheung.xime.ui.keyboard.defaultLetterKeyboardSize(
++                        availableWidthDp, availableWidthDp, baselineDefaults),
++                )
++            }
++        }
+         val protected = protectKeyboardSize(
+             availableWidthDp, if (split) availableWidthDp else width, requestedHeight,
+             if (reset) 0 else if (floating) state.floatingOffsetX else state.fixedOffsetX,
+-            KeyboardAspectLimits.forLayout(state.inputProfile.layout.kind, split, splitGap),
+-            customSize = !reset && (preview || savedWidth > 0 || KeyboardHeightProfiles.hasSavedHeight(this, floating, landscape)),
++            KeyboardAspectLimits.forLayout(effectiveKind, split, splitGap),
++            customSize = customSize,
+             letterDefaults = letterKeyboardDefaults(state.inputProfile, availableHeight, state.isAsciiMode, floating,
+                 split = split,
+                 physicalMetrics = physicalMetrics,
+@@ -3672,11 +3687,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                      }
                  }
              }
@@ -448,8 +517,30 @@ index e819227..b87a4b9 100644
              com.kingzcheung.xime.keyboard.CtrlShortcuts.ENTER_COMMAND -> ctrlEnter()
              com.kingzcheung.xime.keyboard.CtrlShortcuts.BACKSPACE_COMMAND -> ctrlBackspace()
              com.kingzcheung.xime.keyboard.CtrlShortcuts.SHIFT_ENTER_COMMAND -> shiftEnter()
+@@ -3983,6 +3993,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+     
+     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+         super.onStartInputView(info, restarting)
++        lastScreenWide = dev.yanmo.ime.YanmoLargeScreen.isWideScreen(resources.configuration.screenWidthDp)
+         KeyboardPanelLaunch.previewVisible = settingsPreviewEditor
+         // 动态背景开着才查应用类别（每个包名只查一次，见 HardwareGamePackages）。
+         backgroundMotionGame.value = com.kingzcheung.xime.settings.BackgroundMotionPreferences.read(this).enabled &&
+@@ -4269,6 +4280,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
+         loadDarkModePreference()
+         applyWindowBackground()
+         requestHardwareCursorUpdates()
++        val nowWide = dev.yanmo.ime.YanmoLargeScreen.isWideScreen(newConfig.screenWidthDp)
++        val widthClassChanged = lastScreenWide != null && lastScreenWide != nowWide
++        lastScreenWide = nowWide
++        if (widthClassChanged && !com.kingzcheung.xime.settings.OrientationLayouts.isEnabled(this) &&
++            dev.yanmo.ime.YanmoLargeScreenPrefs.isWideNarrowMemoryEnabled(this)) {
++            EditorInputPreparation(this).schedule(true, EditorInfoClassifier.isNumberEditor(currentInputEditorInfo))
++        }
+     }
+ 
+     /** 引擎学习开关跟随生效中的无痕；在输入队列中执行，与按键保持先后顺序。 */
 diff --git a/app/src/main/java/com/kingzcheung/xime/settings/InputModes.kt b/app/src/main/java/com/kingzcheung/xime/settings/InputModes.kt
-index bb9759d..74e3f95 100644
+index bb9759d..f319717 100644
 --- a/app/src/main/java/com/kingzcheung/xime/settings/InputModes.kt
 +++ b/app/src/main/java/com/kingzcheung/xime/settings/InputModes.kt
 @@ -1,6 +1,7 @@
@@ -471,6 +562,28 @@ index bb9759d..74e3f95 100644
              .map { it.copy(name = ChineseSchemas.displayName(it.schemaId, it.name)) }
          val unique = (visible + english).distinctBy { it.schemaId }
          val byId = unique.associateBy { it.schemaId }
+@@ -126,8 +129,20 @@ object InputModes {
+     /** Explicit product choice; passive session persistence must not overwrite this selection. */
+     fun selectProfile(context: Context, entry: SchemaInfo) = selectProfile(context, entry.schemaId, entry.profile.language)
+ 
+-    fun selectProfile(context: Context, schemaId: String, language: InputLanguage = languageOf(schemaId)) {
++    fun selectProfile(
++        context: Context,
++        schemaId: String,
++        language: InputLanguage = languageOf(schemaId),
++        recordWidthSlot: Boolean = true,
++    ) {
+         OrientationLayouts.record(context, language, schemaId, rememberedModes(context)[language])
++        if (recordWidthSlot && language == InputLanguage.CHINESE) {
++            dev.yanmo.ime.YanmoLargeScreenPrefs.recordExplicitChineseSchema(
++                context,
++                dev.yanmo.ime.YanmoLargeScreen.isWideScreen(context.resources.configuration.screenWidthDp),
++                schemaId,
++            )
++        }
+         SettingsPreferences.getPrefsPublic(context).edit()
+             .putString("selected_input_profile_${language.id}", schemaId).apply()
+     }
 diff --git a/app/src/main/java/com/kingzcheung/xime/settings/SettingsPreferences.kt b/app/src/main/java/com/kingzcheung/xime/settings/SettingsPreferences.kt
 index c5f0a97..e26fa52 100644
 --- a/app/src/main/java/com/kingzcheung/xime/settings/SettingsPreferences.kt
@@ -1223,7 +1336,7 @@ index 9fc2782..22a6bf9 100644
                                  pointer = keyScreenPosition + change.position
                                  selectedId = languageMenuSelection(menuSchemas, pointer, viewport, scroll.value, currentRowHeight, selectedId)
 diff --git a/app/src/main/java/com/kingzcheung/xime/ui/keyboard/SpaceKeyButton.kt b/app/src/main/java/com/kingzcheung/xime/ui/keyboard/SpaceKeyButton.kt
-index 1feb9b6..441edc7 100644
+index 1feb9b6..4466a8e 100644
 --- a/app/src/main/java/com/kingzcheung/xime/ui/keyboard/SpaceKeyButton.kt
 +++ b/app/src/main/java/com/kingzcheung/xime/ui/keyboard/SpaceKeyButton.kt
 @@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1262,22 +1375,187 @@ index 1feb9b6..441edc7 100644
              Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                  Text(displayName, color = textColor,
 diff --git a/app/src/main/java/com/kingzcheung/xime/ui/keyboard/T9KeyboardLayout.kt b/app/src/main/java/com/kingzcheung/xime/ui/keyboard/T9KeyboardLayout.kt
-index af8b164..a85d72d 100644
+index af8b164..72d883c 100644
 --- a/app/src/main/java/com/kingzcheung/xime/ui/keyboard/T9KeyboardLayout.kt
 +++ b/app/src/main/java/com/kingzcheung/xime/ui/keyboard/T9KeyboardLayout.kt
-@@ -128,8 +128,9 @@ fun T9KeyboardLayout(
+@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.PaddingValues
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.itemsIndexed
+ import androidx.compose.foundation.shape.RoundedCornerShape
+@@ -128,12 +130,12 @@ fun T9KeyboardLayout(
      candidateState: State<CandidateState> = remember { mutableStateOf(CandidateState()) },
      onGestureAction: ((GestureAction, String) -> Unit)? = null,
  ) {
 -    KeyboardKeySpacingScope(modifier, columns = 5f * 3f / 3.4f,
 -        policy = KeyVisualPolicy.T9, allowShrink = isFloatingMode, applyGutter = true,
-+    KeyboardKeySpacingScope(modifier, columns = KeyVisualPolicy.T9Columns,
-+        horizontalInset = KeyVisualPolicy.WideKeysGutter.dp,
-+        policy = KeyVisualPolicy.T9Pinyin, allowShrink = isFloatingMode, applyGutter = true,
-         growthSpacing = keySpacingX?.value to keySpacingY?.value) { bodyModifier ->
+-        growthSpacing = keySpacingX?.value to keySpacingY?.value) { bodyModifier ->
      val controller = t9Controller
      val configuration = LocalConfiguration.current
-@@ -504,7 +505,7 @@ private fun T9KeyboardContent(
+-    val isLandscape = !isFloatingMode && configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
++    val context = LocalContext.current
++    val prefsVersion = dev.yanmo.ime.YanmoLargeScreenPrefs.stateVersion
++    var dockRight by remember(prefsVersion) { mutableStateOf(dev.yanmo.ime.YanmoLargeScreenPrefs.isT9DockRight(context)) }
++    var padSymbols by remember(prefsVersion) { mutableStateOf(dev.yanmo.ime.YanmoLargeScreenPrefs.isT9PadSymbols(context)) }
+ 
+     fun handleDelete() {
+         if (callbacks.onPreeditKeyInput?.invoke("delete") == true) return
+@@ -154,32 +156,122 @@ fun T9KeyboardLayout(
+         }
+     }
+ 
+-    T9KeyboardSwipeOverlay(
+-        modifier = bodyModifier,
+-        keyboardBackgroundColor = keyboardBackgroundColor,
+-        keyCornerRadius = keyCornerRadius,
+-        keyTextColor = keyTextColor,
+-        isLandscape = isLandscape,
+-        isFloatingMode = isFloatingMode,
+-        onKeyPress = onKeyPress,
+-        callbacks = callbacks,
+-        uiState = uiState,
+-        controller = controller,
+-        keyBackgroundColor = keyBackgroundColor,
+-        specialKeyBackgroundColor = specialKeyBackgroundColor,
+-        bubbleBackgroundColor = bubbleBackgroundColor,
+-        accentColor = accentColor,
+-        shadowEnabled = shadowEnabled,
+-        shadowElevation = shadowElevation,
+-        shadowShapeRadius = shadowShapeRadius,
+-        onKeyPressDown = onKeyPressDown,
+-        onDelete = ::handleDelete,
+-        specialKeyTextColor = specialKeyTextColor,
+-        candidateState = candidateState,
+-        keySpacingX = keySpacingX,
+-        keySpacingY = keySpacingY,
+-        onGestureAction = onGestureAction,
+-    )
++    @Composable
++    fun RenderT9Pane(
++        paneModifier: Modifier,
++        applyGutter: Boolean,
++        horizontalInset: Dp,
++        compactLandscape: Boolean,
++    ) {
++        KeyboardKeySpacingScope(
++            paneModifier,
++            columns = KeyVisualPolicy.T9Columns,
++            horizontalInset = horizontalInset,
++            policy = KeyVisualPolicy.T9Pinyin,
++            allowShrink = isFloatingMode,
++            applyGutter = applyGutter,
++            growthSpacing = keySpacingX?.value to keySpacingY?.value,
++        ) { bodyModifier ->
++            T9KeyboardSwipeOverlay(
++                modifier = bodyModifier,
++                keyboardBackgroundColor = keyboardBackgroundColor,
++                keyCornerRadius = keyCornerRadius,
++                keyTextColor = keyTextColor,
++                isLandscape = compactLandscape,
++                isFloatingMode = isFloatingMode,
++                onKeyPress = onKeyPress,
++                callbacks = callbacks,
++                uiState = uiState,
++                controller = controller,
++                keyBackgroundColor = keyBackgroundColor,
++                specialKeyBackgroundColor = specialKeyBackgroundColor,
++                bubbleBackgroundColor = bubbleBackgroundColor,
++                accentColor = accentColor,
++                shadowEnabled = shadowEnabled,
++                shadowElevation = shadowElevation,
++                shadowShapeRadius = shadowShapeRadius,
++                onKeyPressDown = onKeyPressDown,
++                onDelete = ::handleDelete,
++                specialKeyTextColor = specialKeyTextColor,
++                candidateState = candidateState,
++                keySpacingX = keySpacingX,
++                keySpacingY = keySpacingY,
++                onGestureAction = onGestureAction,
++            )
++        }
++    }
++
++    BoxWithConstraints(modifier) {
++        val wideDocked = !isFloatingMode && dev.yanmo.ime.YanmoLargeScreen.isWideScreen(maxWidth.value.toInt())
++        if (wideDocked) {
++            val compactLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
++                configuration.screenHeightDp < 500
++            val commitDirect: (String) -> Unit = { text ->
++                callbacks.onCommitText?.invoke(text) ?: onKeyPress(text)
++            }
++            val companionPad: @Composable (Modifier) -> Unit = { padModifier ->
++                dev.yanmo.ime.YanmoWideT9CompanionPad(
++                    dockRight = dockRight,
++                    showSymbols = padSymbols,
++                    onCommitText = commitDirect,
++                    onToggleDockSide = {
++                        val next = !dockRight
++                        dockRight = next
++                        dev.yanmo.ime.YanmoLargeScreenPrefs.setT9DockRight(context, next)
++                    },
++                    onTogglePadMode = {
++                        val next = !padSymbols
++                        padSymbols = next
++                        dev.yanmo.ime.YanmoLargeScreenPrefs.setT9PadSymbols(context, next)
++                    },
++                    onPressDown = onKeyPressDown,
++                    keyBackgroundColor = keyBackgroundColor,
++                    keyTextColor = keyTextColor,
++                    specialKeyBackgroundColor = specialKeyBackgroundColor,
++                    specialKeyTextColor = specialKeyTextColor,
++                    keyCornerRadius = keyCornerRadius,
++                    shadowEnabled = shadowEnabled,
++                    shadowElevation = shadowElevation,
++                    shadowShapeRadius = shadowShapeRadius,
++                    keySpacingX = keySpacingX,
++                    keySpacingY = keySpacingY,
++                    modifier = padModifier,
++                )
++            }
++            Row(
++                modifier = Modifier
++                    .fillMaxSize()
++                    .padding(horizontal = KeyVisualPolicy.WideKeysGutter.dp),
++            ) {
++                if (dockRight) {
++                    companionPad(Modifier.weight(dev.yanmo.ime.YanmoLargeScreen.WIDE_T9_PAD_WEIGHT).fillMaxHeight())
++                    Spacer(Modifier.width(6.dp))
++                    RenderT9Pane(
++                        paneModifier = Modifier.weight(dev.yanmo.ime.YanmoLargeScreen.WIDE_T9_MAIN_WEIGHT).fillMaxHeight(),
++                        applyGutter = false,
++                        horizontalInset = 0.dp,
++                        compactLandscape = compactLandscape,
++                    )
++                } else {
++                    RenderT9Pane(
++                        paneModifier = Modifier.weight(dev.yanmo.ime.YanmoLargeScreen.WIDE_T9_MAIN_WEIGHT).fillMaxHeight(),
++                        applyGutter = false,
++                        horizontalInset = 0.dp,
++                        compactLandscape = compactLandscape,
++                    )
++                    Spacer(Modifier.width(6.dp))
++                    companionPad(Modifier.weight(dev.yanmo.ime.YanmoLargeScreen.WIDE_T9_PAD_WEIGHT).fillMaxHeight())
++                }
++            }
++        } else {
++            val isLandscape = !isFloatingMode && configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
++            RenderT9Pane(
++                paneModifier = Modifier.fillMaxSize(),
++                applyGutter = true,
++                horizontalInset = KeyVisualPolicy.WideKeysGutter.dp,
++                compactLandscape = isLandscape,
++            )
++        }
+     }
+ }
+ 
+@@ -504,7 +596,7 @@ private fun T9KeyboardContent(
          Column(
              modifier = Modifier
                  .fillMaxHeight()
@@ -1286,7 +1564,7 @@ index af8b164..a85d72d 100644
              verticalArrangement = Arrangement.spacedBy(0.dp)
          ) {
              BoxWithConstraints(
-@@ -606,7 +607,7 @@ private fun T9KeyboardContent(
+@@ -606,7 +698,7 @@ private fun T9KeyboardContent(
          Column(
              modifier = Modifier
                  .fillMaxHeight()
@@ -1295,7 +1573,7 @@ index af8b164..a85d72d 100644
          ) {
              Row(
                  modifier = Modifier.fillMaxWidth().weight(1f),
-@@ -730,12 +731,12 @@ private fun T9KeyboardContent(
+@@ -730,12 +822,12 @@ private fun T9KeyboardContent(
                  )
              }
              Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -1312,7 +1590,7 @@ index af8b164..a85d72d 100644
                  )
                  T9SpaceKey(
                      schemaName = "拼音", isSttEnabled = uiState.isSttEnabled,
-@@ -746,13 +747,12 @@ private fun T9KeyboardContent(
+@@ -746,13 +838,12 @@ private fun T9KeyboardContent(
                      modifier = Modifier.weight(1.8f),
                      shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius,
                  )
@@ -1331,7 +1609,7 @@ index af8b164..a85d72d 100644
                  )
              }
          }
-@@ -761,7 +761,7 @@ private fun T9KeyboardContent(
+@@ -761,7 +852,7 @@ private fun T9KeyboardContent(
          Column(
              modifier = Modifier
                  .fillMaxHeight()
@@ -1340,7 +1618,7 @@ index af8b164..a85d72d 100644
          ) {
              // 按住 !@# 点删除：Ctrl+删除（用户 11-13）；还在打字时照常删编码，九键的删除要先经过它自己的选音节撤回。
              val ctrlDelete: () -> Unit = {
-@@ -793,7 +793,8 @@ private fun T9KeyboardContent(
+@@ -793,7 +884,8 @@ private fun T9KeyboardContent(
                  shadowElevation = shadowElevation,
                  shadowShapeRadius = shadowShapeRadius,
              )
@@ -1350,7 +1628,7 @@ index af8b164..a85d72d 100644
                  onClick = {
                      controller.clearAll()
                      // 重输 = 只清输入态（预编辑/候选/左栏），不动已上屏文本（对标主流输入法 2026-08-11）：
-@@ -808,7 +809,6 @@ private fun T9KeyboardContent(
+@@ -808,7 +900,6 @@ private fun T9KeyboardContent(
                  shadowEnabled = shadowEnabled,
                  shadowElevation = shadowElevation,
                  shadowShapeRadius = shadowShapeRadius,

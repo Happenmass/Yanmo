@@ -111,6 +111,8 @@ internal class YanmoSettings(
         var enabled by remember { mutableStateOf(Polish.enabled(activity)) }
         var style by remember { mutableStateOf(Polish.style(activity)) }
         var showStyleDialog by remember { mutableStateOf(false) }
+        var wideNarrowMemory by remember { mutableStateOf(YanmoLargeScreenPrefs.isWideNarrowMemoryEnabled(activity)) }
+        var dockRight by remember { mutableStateOf(YanmoLargeScreenPrefs.isT9DockRight(activity)) }
         var readContext by remember { mutableStateOf(EditorContext.enabled(activity)) }
         var error by remember { mutableStateOf<String?>(null) }
         SettingsPage("设置") {
@@ -133,6 +135,31 @@ internal class YanmoSettings(
                     statusTone = if (microphoneGranted) SettingsStatusTone.OK else SettingsStatusTone.WARNING,
                     onClick = manageMicrophone::run,
                     showArrow = true,
+                )
+            }
+            SettingsSection("键盘布局") {
+                SettingsToggleItem(
+                    icon = Icons.TwoTone.Keyboard,
+                    title = "宽窄屏分开记布局",
+                    subtitle = "折叠屏外屏或窄屏默认九键，展开大屏默认 26 键，各自记住手动切换的布局",
+                    checked = wideNarrowMemory,
+                    onCheckedChange = {
+                        YanmoLargeScreenPrefs.setWideNarrowMemoryEnabled(activity, it)
+                        wideNarrowMemory = it
+                    },
+                )
+                SettingsRowDivider()
+                SettingsItem(
+                    icon = Icons.TwoTone.Tune,
+                    title = "大屏九键停靠位置",
+                    subtitle = "展开大屏下使用九键时靠右或靠左停靠，另一侧显示数字与常用标点",
+                    status = if (dockRight) "靠右" else "靠左",
+                    onClick = {
+                        val next = !dockRight
+                        YanmoLargeScreenPrefs.setT9DockRight(activity, next)
+                        dockRight = next
+                    },
+                    showArrow = false,
                 )
             }
             SettingsSection("文字整理与纠正") {
