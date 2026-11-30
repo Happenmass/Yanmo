@@ -34,6 +34,8 @@ import {
   defaultAcpmInfo,
   Language,
   LLMPurpose,
+  polishInstructionForStyle,
+  resolveEffectiveStyle,
   Settings,
   Stage,
   TaskEvent,
@@ -905,7 +907,8 @@ export class InferenceService implements InferenceClient {
         processed = true;
       } else if (useText) {
         emitStage('polishing');
-        const isVerbatim = operation === 'dictation' && request.style === '保留原话';
+        const effectiveStyle = resolveEffectiveStyle(request.style, request.context.category);
+        const isVerbatim = operation === 'dictation' && effectiveStyle === '保留原话';
         if (isVerbatim) {
           const { system, payload, promptCacheKey } = buildVerbatimPrompt(this.templates, promptBase);
           const generated = await this.generateText(
@@ -921,11 +924,8 @@ export class InferenceService implements InferenceClient {
           resultText = generated.text;
           processed = false;
         } else {
-          const instruction = request.style === '即时消息'
-            ? '整理为即时消息。'
-            : request.style === '文档段落'
-              ? '整理为文档段落。'
-              : '';
+          const activeTextModel = request.online.text ? request.online.text.model : request.acpm.textModel;
+          const instruction = polishInstructionForStyle(request.style, request.context.category, { model: activeTextModel });
           const payload = buildPolishPayload({ ...promptBase, instruction });
           const generated = await this.generateText(
             request,

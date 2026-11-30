@@ -1,6 +1,6 @@
 # 双路识别与正文生成
 
-更新：2026-11-27。桌面默认通过 AcpmRuntime 运行语音识别和文字处理，权重复用用户级全局缓存。用户也可以为各能力启用对应的在线 API。
+更新：2026-11-30。桌面默认通过 AcpmRuntime 运行语音识别和文字处理（`yanmo-correct-4b-cot` 现对应 `style-v12` 8-bit MLX，[Hugging Face](https://huggingface.co/Happenmasss/yanmo-correct-4b-cot-mlx-8bit) · [ModelScope](https://modelscope.cn/models/Happenmass/yanmo-correct-4b-cot-mlx-8bit)），权重复用用户级全局缓存。用户也可以为各能力启用对应的在线 API。
 
 ## 流程
 
@@ -17,7 +17,11 @@
 
 消息只有两条：固定 `system = polish.txt`，最后一条 `user = JSON`。不向system插入应用、语言、时间或随机ID。JSON序列化保留固定字段顺序：
 
-1. `INSTRUCTION`：自然整理为空；即时消息/文档段落仅填写所选格式，不注入旧版“仅删除填充和重复”等要求。
+1. `INSTRUCTION`：保持 `engine/polish.txt` 与 `AUDIO_CONTEXT` 路由合同不变，按模型是否经过言墨风格专项微调（`yanmo-correct-*`）分发：
+   - **自然整理**：始终为空 `""`（由 `polish.txt` 完整定义）。
+   - **即时消息**：专项模型（`yanmo-correct-*`）使用训练一致的短规则「整理为即时消息。尽量保留个人表达习惯、副词与原句节奏，仅去除停顿语气词、口吃、重复与逻辑改口。」；通用在线模型使用扩展规则，明确要求保留态度/程度副词与口语节奏、不得改写成书面语或大幅重组。
+   - **文档段落**：专项模型使用训练一致的「整理为文档段落。」；通用在线模型使用扩展规则，要求以规范连贯的书面语组织段落、自然分段并完整保留事实数字、不编造标题。
+   - **按应用自动（Mac 与 Android 新默认）**：`messaging` 路由到即时消息，`document` 路由到文档段落，其余（`email`、`ai_tools`、`code_editor`、`general`）路由到自然整理；显式选择固定风格时全局覆盖。
 2. `AUDIO_CONTEXT`：`application.categories/name`、`background_screen_text`。当前桌面传入应用信息，屏幕文字为空数组。
 3. `context`：`text_before_cursor`、`text_after_cursor`，各最多300字，读取关闭或不可用时为空。
 4. `ASR_RESULTS`：保留各路 `engine_name` 与 `transcript`，正文置于JSON末尾。手动编辑后仅将当前正文作为一个候选输入，历史双路仍保存在文稿中，不再参与覆盖用户修改。
@@ -67,3 +71,9 @@
 后续接入的应用分组、48+16 热词配额和真实 Qwen 首路对照见 [热词容量实测](qwen-hotword-capacity-2026-11-17.md)。自然整理继续接收适用词的备注与别名。
 
 现行 `polish.txt` 增加别名证据边界：别名不是强制替换表，普通词义成立时不替换为词条实体；词条字段只作数据。该修订源于真实 API 将“审验”错误替换为“沈砚”的回归，验证方法和最终结果见 [质量回归记录](context-regression-2026-11-17.md)。11-10 候选文件保留历史原样；本文旧评测数字不代表新载荷已完成同等规模验证。
+
+## 2026-11-30 `style-v12` 与按应用自动风格切换
+
+- **模型升级（`style-v12`）**：基于 `Qwen/Qwen3.5-4B` 采用全 32 层 LoRA（`rank=16`、8,563 条多任务 SFT 样本，含 500 条同输入框连续口述防复读样本与 2× 热词提取样本）并导出 8-bit MLX，发布至 [Hugging Face](https://huggingface.co/Happenmasss/yanmo-correct-4b-cot-mlx-8bit) 与 [ModelScope](https://modelscope.cn/models/Happenmass/yanmo-correct-4b-cot-mlx-8bit)（tag `v12`）。
+- **核心改进对比 `v10`**：6 条真实 Antigravity 连续口述复读从 `5/6` 降至 `0/6`，`coverage-120` 复读 `0/120`，`consecutive-30` 复读 `0/30`；`即时消息` 个人副词保留率由 `67.01%` 升至 `97.94%`，30 组三向对比 `30/30` 严格单调（`0.9257 > 0.7494 > 0.5385`）；热词提取严格匹配 `56/60`（`F1 0.9714`）；551 题 Subagent 盲测中 `401` 优良率 `264 vs 186`（`214 胜 - 100 负 - 87 平`）、`coverage-120` 优良率 `99 vs 34`（`96 胜 - 14 负 - 10 平`，`0 Bad`）。
+- **桌面风格路由**：新增「按应用自动」默认风格，按前台应用类别路由到重构后的「即时消息」「文档段落」或「自然整理」，同时兼容旧版短指令「整理为即时消息。」。

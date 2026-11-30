@@ -8,7 +8,15 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { InferenceService, InferenceTaskPayload } from '../inference';
 import { LibraryStore } from '../store';
-import { defaultSettings, TaskEvent } from '../shared';
+import {
+  AUTO_STYLE,
+  defaultSettings,
+  DOC_POLISH_INSTRUCTION,
+  DOC_POLISH_INSTRUCTION_GENERAL,
+  IM_POLISH_INSTRUCTION,
+  IM_POLISH_INSTRUCTION_GENERAL,
+  TaskEvent,
+} from '../shared';
 
 const promptsDir = resolve(__dirname, '../../engine');
 
@@ -518,5 +526,102 @@ test('InferenceService 流式 ASR 预览在旧版 404 或在线 ASR 下优雅降
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('InferenceService 按应用自动切换默认风格并区分专用模型与通用模型 INSTRUCTION', async () => {
+  const sentPayloads: Record<string, unknown>[] = [];
+  const service = new InferenceService({
+    promptsDir,
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      const urlString = String(url);
+      if (urlString.endsWith('/chat/completions')) {
+        const parsed = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        sentPayloads.push(JSON.parse(parsed.messages[1]!.content) as Record<string, unknown>);
+        return new Response(JSON.stringify({
+          choices: [{ index: 0, message: { content: '测试输出' }, finish_reason: 'stop' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`Unexpected URL: ${urlString}`);
+    }) as typeof fetch,
+  });
+
+  const onlineGeneral = {
+    text: { base_url: 'https://api.example.com/v1', model: 'deepseek-chat', api_key: 'sk' },
+  };
+  const onlineSpecialized = {
+    text: { base_url: 'https://api.example.com/v1', model: 'yanmo-correct-4b-cot', api_key: 'sk' },
+  };
+  const cases = [
+    // 1. General online model (deepseek-chat) gets expanded IM / DOC rules
+    { style: AUTO_STYLE, category: 'messaging', application: '微信', online: onlineGeneral, expectedInstruction: IM_POLISH_INSTRUCTION_GENERAL },
+    { style: AUTO_STYLE, category: 'document', application: 'Notion', online: onlineGeneral, expectedInstruction: DOC_POLISH_INSTRUCTION_GENERAL },
+    { style: AUTO_STYLE, category: 'ai_tools', application: 'Antigravity', online: onlineGeneral, expectedInstruction: '' },
+    { style: AUTO_STYLE, category: 'general', application: 'Safari', online: onlineGeneral, expectedInstruction: '' },
+    { style: '即时消息', category: 'ai_tools', application: 'Antigravity', online: onlineGeneral, expectedInstruction: IM_POLISH_INSTRUCTION_GENERAL },
+    { style: '自然整理', category: 'messaging', application: '微信', online: onlineGeneral, expectedInstruction: '' },
+    // 2. Specialized yanmo-correct model gets exact trained short IM / DOC instructions
+    { style: AUTO_STYLE, category: 'messaging', application: '微信', online: onlineSpecialized, expectedInstruction: IM_POLISH_INSTRUCTION },
+    { style: AUTO_STYLE, category: 'document', application: 'Notion', online: onlineSpecialized, expectedInstruction: DOC_POLISH_INSTRUCTION },
+    { style: AUTO_STYLE, category: 'ai_tools', application: 'Antigravity', online: onlineSpecialized, expectedInstruction: '' },
+  ];
+
+  for (const [idx, item] of cases.entries()) {
+    await service.run(baseRequest({
+      task_id: `t-auto-style-${idx}`,
+      operation: 'dictation',
+      style: item.style,
+      pretranscribed: true,
+      text: '其实今天下午测试先按这个方案来。',
+      acpmTextReady: false,
+      online: item.online,
+      context: { application: item.application, category: item.category, lexicon: [], before: '', after: '' },
+    }), undefined, () => {});
+  }
+
+  assert.equal(sentPayloads.length, cases.length);
+  for (const [idx, item] of cases.entries()) {
+    assert.equal(sentPayloads[idx]!.INSTRUCTION, item.expectedInstruction);
+  }
+
+  // 3. Local AcpmRuntime (yanmo-correct-4b-cot) uses specialized short instructions over local HTTP
+  const acpmPayloads: Record<string, unknown>[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages: Array<{ content: string }> };
+      acpmPayloads.push(JSON.parse(parsed.messages[1]!.content) as Record<string, unknown>);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ index: 0, message: { content: '本地输出' }, finish_reason: 'stop' }],
+      }));
+    });
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    const localService = new InferenceService({ promptsDir });
+    const acpm = { ...defaultSettings().acpm, mode: 'remote' as const, remoteBaseURL: `http://127.0.0.1:${port}` };
+    for (const [idx, category] of (['messaging', 'document'] as const).entries()) {
+      await localService.run(baseRequest({
+        task_id: `t-acpm-style-${idx}`,
+        operation: 'dictation',
+        style: AUTO_STYLE,
+        pretranscribed: true,
+        text: '测试一下。',
+        acpm,
+        acpmToken: 'tok',
+        acpmTextReady: true,
+        online: {},
+        context: { application: category === 'messaging' ? '微信' : 'Obsidian', category, lexicon: [], before: '', after: '' },
+      }), undefined, () => {});
+    }
+    assert.equal(acpmPayloads.length, 2);
+    assert.equal(acpmPayloads[0]!.INSTRUCTION, IM_POLISH_INSTRUCTION);
+    assert.equal(acpmPayloads[1]!.INSTRUCTION, DOC_POLISH_INSTRUCTION);
+  } finally {
+    server.close();
   }
 });

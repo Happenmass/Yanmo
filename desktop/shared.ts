@@ -127,7 +127,38 @@ export interface AppState {
 export type TaskEvent = { event: 'stage' | 'transcript' | 'audio' | 'result' | 'error' | 'cancelled'; task_id: string; stage?: Stage; text?: string; original?: string; processed?: boolean; message?: string; asr_results?: ASRResult[]; audio_opus?: string; audio_warning?: string };
 export const LANGUAGES: Record<Language, string> = { en: '英语', 'zh-Hans': '简体中文', ja: '日语', de: '德语' };
 export const ACTIONS: Record<Action, string> = { dictation: '语音输入', voiceTranslation: '口述翻译', selectionTranslation: '划词翻译' };
-export const STYLES = ['自然整理', '保留原话', '即时消息', '文档段落'];
+export const AUTO_STYLE = '按应用自动';
+export type ConcreteStyle = '自然整理' | '保留原话' | '即时消息' | '文档段落';
+export const IM_POLISH_INSTRUCTION = '整理为即时消息。尽量保留个人表达习惯、副词与原句节奏，仅去除停顿语气词、口吃、重复与逻辑改口。';
+export const IM_POLISH_INSTRUCTION_GENERAL = '整理为即时消息。尽量保留说话人的个人表达习惯、态度与程度副词、口语措辞和原句节奏，不要改写成正式书面语或大幅压缩重组句式；仅修正识别错字，并去除无意义的停顿语气词、口吃、重复与明确改口。';
+export const DOC_POLISH_INSTRUCTION = '整理为文档段落。';
+export const DOC_POLISH_INSTRUCTION_GENERAL = '整理为文档段落。使用规范、连贯、得体的书面语组织句子和段落，去除口语化过渡与碎句，不同要点自然分段；完整保留全部事实、条件、数字与态度，不编造标题或原文未提及的结论。';
+export const STYLES = [AUTO_STYLE, '自然整理', '保留原话', '即时消息', '文档段落'];
+
+export function isSpecializedPolishModel(model?: string): boolean {
+  return typeof model === 'string' && model.trim().toLowerCase().includes('yanmo-correct');
+}
+
+export function resolveEffectiveStyle(style: string, category?: string): ConcreteStyle {
+  if (style === '保留原话' || style === '即时消息' || style === '文档段落' || style === '自然整理') return style;
+  if (style === AUTO_STYLE) {
+    if (category === 'messaging') return '即时消息';
+    if (category === 'document') return '文档段落';
+  }
+  return '自然整理';
+}
+
+export function polishInstructionForStyle(
+  style: string,
+  category?: string,
+  options?: { model?: string; specialized?: boolean },
+): string {
+  const specialized = options?.specialized ?? (options?.model !== undefined ? isSpecializedPolishModel(options.model) : true);
+  const resolved = resolveEffectiveStyle(style, category);
+  if (resolved === '即时消息') return specialized ? IM_POLISH_INSTRUCTION : IM_POLISH_INSTRUCTION_GENERAL;
+  if (resolved === '文档段落') return specialized ? DOC_POLISH_INSTRUCTION : DOC_POLISH_INSTRUCTION_GENERAL;
+  return '';
+}
 // Carbon bits for ordinary modifiers; FN uses the macOS secondary-function bit
 // and is handled by the event tap rather than Carbon hotkey registration.
 export const FN_MODIFIER = 1 << 23;
@@ -138,7 +169,7 @@ export const defaultAcpmInfo = (mode: 'local' | 'remote' = 'local'): AcpmRuntime
 });
 export const defaultSettings = (): Settings => ({
   acpm: { mode: 'local', remoteBaseURL: 'http://acpm.local:18790', asrModel: 'qwen3-asr-1.7b', textModel: 'yanmo-correct-4b-cot', vadEnabled: true },
-  polishEnabled: true, style: '自然整理', readContext: false, keepHistory: true, saveRecordingScreenshot: false, syncAutoCacheBlobs: false, microphone: '', showDock: true, retention: 0, onboarded: true,
+  polishEnabled: true, style: AUTO_STYLE, readContext: false, keepHistory: true, saveRecordingScreenshot: false, syncAutoCacheBlobs: false, microphone: '', showDock: true, retention: 0, onboarded: true,
   voiceTarget: 'en', selectionTarget: 'en', shortcuts: {
     dictation: [{ keyCode: 63, modifiers: 0, keyLabel: 'FN' }],
     voiceTranslation: [{ keyCode: 63, modifiers: 512, keyLabel: 'FN' }],

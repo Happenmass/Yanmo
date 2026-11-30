@@ -18,6 +18,16 @@ import {
   protectMarkdownCode,
   restoreMarkdownCode,
 } from '../prompts';
+import {
+  AUTO_STYLE,
+  DOC_POLISH_INSTRUCTION,
+  DOC_POLISH_INSTRUCTION_GENERAL,
+  IM_POLISH_INSTRUCTION,
+  IM_POLISH_INSTRUCTION_GENERAL,
+  isSpecializedPolishModel,
+  polishInstructionForStyle,
+  resolveEffectiveStyle,
+} from '../shared';
 
 const promptsDir = resolve(__dirname, '../../engine');
 
@@ -149,4 +159,42 @@ test('buildTranslationPayload、detectLanguageHint 与 parseCorrectionTerms 边�
   assert.equal(hasCorrectionDiff('检查 Postgre', '检查 PostgreSQL'), true);
   assert.equal(hasCorrectionDiff('联系沈', '联系沈砚'), true);
   assert.equal(hasCorrectionDiff('看下 v1.', '看下 v1.2'), true);
+});
+
+test('按应用自动切换整理风格与显式即时消息指令路由', () => {
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'messaging'), '即时消息');
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'document'), '文档段落');
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'ai_tools'), '自然整理');
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'code_editor'), '自然整理');
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'email'), '自然整理');
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'general'), '自然整理');
+  assert.equal(resolveEffectiveStyle(AUTO_STYLE), '自然整理');
+
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'messaging'), IM_POLISH_INSTRUCTION);
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'document'), DOC_POLISH_INSTRUCTION);
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'ai_tools'), '');
+
+  // 手动选择固定风格应覆盖应用默认路由
+  assert.equal(resolveEffectiveStyle('自然整理', 'messaging'), '自然整理');
+  assert.equal(polishInstructionForStyle('自然整理', 'messaging'), '');
+  assert.equal(resolveEffectiveStyle('即时消息', 'document'), '即时消息');
+  assert.equal(polishInstructionForStyle('即时消息', 'document'), IM_POLISH_INSTRUCTION);
+  assert.equal(resolveEffectiveStyle('保留原话', 'messaging'), '保留原话');
+
+  // 专用微调模型 vs 通用模型的 INSTRUCTION 分化
+  assert.equal(isSpecializedPolishModel('yanmo-correct-4b-cot'), true);
+  assert.equal(isSpecializedPolishModel('YANMO-CORRECT-9b'), true);
+  assert.equal(isSpecializedPolishModel('deepseek-chat'), false);
+  assert.equal(isSpecializedPolishModel('gpt-4o'), false);
+  assert.equal(isSpecializedPolishModel(''), false);
+
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'messaging', { model: 'yanmo-correct-4b-cot' }), IM_POLISH_INSTRUCTION);
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'document', { model: 'yanmo-correct-4b-cot' }), DOC_POLISH_INSTRUCTION);
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'ai_tools', { model: 'yanmo-correct-4b-cot' }), '');
+
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'messaging', { model: 'deepseek-chat' }), IM_POLISH_INSTRUCTION_GENERAL);
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'document', { model: 'deepseek-chat' }), DOC_POLISH_INSTRUCTION_GENERAL);
+  assert.equal(polishInstructionForStyle(AUTO_STYLE, 'ai_tools', { model: 'deepseek-chat' }), '');
+  assert.equal(polishInstructionForStyle('即时消息', 'ai_tools', { model: 'gpt-4o' }), IM_POLISH_INSTRUCTION_GENERAL);
+  assert.equal(polishInstructionForStyle('文档段落', 'messaging', { model: 'gpt-4o' }), DOC_POLISH_INSTRUCTION_GENERAL);
 });

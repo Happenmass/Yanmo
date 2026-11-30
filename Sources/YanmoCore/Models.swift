@@ -98,6 +98,7 @@ public struct InputShortcut: Codable, Equatable, Identifiable {
 }
 
 public enum WritingStyle: String, CaseIterable, Codable {
+    case auto = "按应用自动"
     case natural = "自然整理"
     case verbatim = "保留原话"
     case message = "即时消息"
@@ -116,9 +117,9 @@ public enum ApplicationCategory {
                             "com.jetbrains.intellij", "com.jetbrains.intellij.ce", "com.jetbrains.pycharm", "com.jetbrains.pycharm.ce",
                             "com.jetbrains.webstorm", "com.jetbrains.goland", "com.jetbrains.rider", "com.jetbrains.clion",
                             "com.jetbrains.phpstorm", "com.jetbrains.rubymine", "com.google.android.studio"],
-            "messaging": ["com.tencent.xinwechat", "com.tencent.weworkmac", "com.tencent.qq", "com.tinyspeck.slackmacgap",
+            "messaging": ["com.tencent.xinwechat", "com.tencent.weworkmac", "com.tencent.qq", "com.apple.mobilesms", "com.tinyspeck.slackmacgap",
                           "com.electron.lark", "com.electron.feishu", "com.alibaba.dingtalkmac", "com.dingtalk.mac",
-                          "5zsl2cju2t.com.dingtalk.mac", "ru.keepcoder.telegram", "com.tdesktop.telegram", "com.hnc.discord",
+                          "5zsl2cju2t.com.dingtalk.mac", "ru.keepcoder.telegram", "com.tdesktop.telegram", "jp.naver.line.mac", "com.hnc.discord",
                           "com.microsoft.teams", "com.microsoft.teams2", "net.whatsapp.whatsapp", "org.whispersystems.signal-desktop"],
             "email": ["com.apple.mail", "com.microsoft.outlook", "org.mozilla.thunderbird", "com.readdle.smartemail-macos",
                       "com.readdle.sparkdesktop", "com.mimestream.mimestream", "com.tencent.foxmail"],

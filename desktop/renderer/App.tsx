@@ -377,6 +377,7 @@ function Preferences({ state }: { state: AppState }) {
       <CheckSetting title="识别后自动整理" checked={settings.polishEnabled} onChange={value => patch({ polishEnabled: value })}/>
       <p className="fine-print">关闭自动整理，或 AcpmRuntime 文字模型与在线 API 均不可用时，直接写入语音识别结果。</p>
       <label className="inline-setting"><span>整理风格</span><select aria-label="整理风格" value={settings.style} onChange={event => patch({ style: event.target.value })}>{STYLES.map(style => <option key={style}>{style}</option>)}</select></label>
+      <p className="fine-print">选「按应用自动」时，即时通讯软件自动使用「即时消息」（保留个人表达习惯与副词，只清停顿与改口），文档软件自动使用「文档段落」，其余应用使用「自然整理」；选择固定风格则全局生效。</p>
       <CheckSetting title="读取输入框光标前后各最多 300 字，辅助识别与纠错" checked={settings.readContext} onChange={value => patch({ readContext: value })}/>
       <CheckSetting title="在本机保存新文稿" checked={settings.keepHistory} onChange={value => patch({ keepHistory: value })}/>
       <CheckSetting title="录音结束时保存截屏" checked={settings.saveRecordingScreenshot} onChange={value => patch({ saveRecordingScreenshot: value })}/>
