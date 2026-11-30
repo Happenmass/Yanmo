@@ -25,7 +25,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -46,14 +45,6 @@ final class Polish {
     static final String STYLE_DOCUMENT = "文档段落";
     static final List<String> STYLES = Collections.unmodifiableList(Arrays.asList(
             STYLE_AUTO, STYLE_NATURAL, STYLE_MESSAGE, STYLE_DOCUMENT));
-
-    static final String IM_INSTRUCTION_SPECIALIZED =
-            "整理为即时消息。尽量保留个人表达习惯、副词与原句节奏，仅去除停顿语气词、口吃、重复与逻辑改口。";
-    static final String IM_INSTRUCTION_GENERAL =
-            "整理为即时消息。尽量保留说话人的个人表达习惯、态度与程度副词、口语措辞和原句节奏，不要改写成正式书面语或大幅压缩重组句式；仅修正识别错字，并去除无意义的停顿语气词、口吃、重复与明确改口。";
-    static final String DOC_INSTRUCTION_SPECIALIZED = "整理为文档段落。";
-    static final String DOC_INSTRUCTION_GENERAL =
-            "整理为文档段落。使用规范、连贯、得体的书面语组织句子和段落，去除口语化过渡与碎句，不同要点自然分段；完整保留全部事实、条件、数字与态度，不编造标题或原文未提及的结论。";
 
     private static final Set<String> MESSAGING_APPS = new HashSet<>(Arrays.asList(
             "com.tencent.mm",
@@ -148,10 +139,6 @@ final class Polish {
         return "general";
     }
 
-    static boolean isSpecializedModel(String model) {
-        return model != null && model.trim().toLowerCase(Locale.ROOT).contains("yanmo-correct");
-    }
-
     static String resolveEffectiveStyle(String style, String category) {
         if (STYLE_NATURAL.equals(style) || STYLE_MESSAGE.equals(style) || STYLE_DOCUMENT.equals(style)) {
             return style;
@@ -161,16 +148,9 @@ final class Polish {
         return STYLE_NATURAL;
     }
 
-    static String instructionFor(String style, String category, String model) {
-        boolean specialized = isSpecializedModel(model);
+    static String instructionFor(String style, String category, JSONObject styles) {
         String resolved = resolveEffectiveStyle(style, category);
-        if (STYLE_MESSAGE.equals(resolved)) {
-            return specialized ? IM_INSTRUCTION_SPECIALIZED : IM_INSTRUCTION_GENERAL;
-        }
-        if (STYLE_DOCUMENT.equals(resolved)) {
-            return specialized ? DOC_INSTRUCTION_SPECIALIZED : DOC_INSTRUCTION_GENERAL;
-        }
-        return "";
+        return styles == null ? "" : styles.optString(resolved, "");
     }
 
     private static String resolveCategory(String application, String groupOrCategory) {
@@ -205,7 +185,9 @@ final class Polish {
 
     static String generate(Context app, String original, String application, String group,
                            EditorContext editor, List<Lexicon.Entry> terms) throws Exception {
-        return generate(settings(app).getAll(), () -> app.getAssets().open("polish.txt"),
+        return generate(settings(app).getAll(),
+                () -> app.getAssets().open("polish.txt"),
+                () -> app.getAssets().open("polish-styles.json"),
                 original, application, group, editor, terms);
     }
 
@@ -215,12 +197,31 @@ final class Polish {
 
     static String generate(Map<String, ?> preferences, PromptAsset asset, String original, String application,
                            String group, EditorContext editor, List<Lexicon.Entry> lexicon) throws Exception {
+        return generate(preferences, asset, new JSONObject(), original, application, group, editor, lexicon);
+    }
+
+    static String generate(Map<String, ?> preferences, PromptAsset asset, PromptAsset stylesAsset,
+                           String original, String application, String group, EditorContext editor,
+                           List<Lexicon.Entry> lexicon) throws Exception {
+        if (!Boolean.TRUE.equals(preferences.get("enabled"))) {
+            throw new Failure("请先在言墨设置中配置并启用文字处理 API。");
+        }
+        JSONObject styles;
+        try (InputStream input = stylesAsset.open()) {
+            styles = new JSONObject(read(input));
+        } catch (JSONException failure) {
+            throw new Failure("无法读取整理风格配置。");
+        }
+        return generate(preferences, asset, styles, original, application, group, editor, lexicon);
+    }
+
+    private static String generate(Map<String, ?> preferences, PromptAsset asset, JSONObject styles,
+                                   String original, String application, String group, EditorContext editor,
+                                   List<Lexicon.Entry> lexicon) throws Exception {
         String category = resolveCategory(application, group);
         Object rawStyle = preferences.get(STYLE_KEY);
         String style = rawStyle instanceof String && STYLES.contains(rawStyle) ? (String) rawStyle : STYLE_AUTO;
-        Object rawModel = preferences.get("model");
-        String model = rawModel instanceof String ? (String) rawModel : "";
-        String instruction = instructionFor(style, category, model);
+        String instruction = instructionFor(style, category, styles);
         String payload = new JSONStringer().object()
                 .key("INSTRUCTION").value(instruction)
                 .key("AUDIO_CONTEXT").object()

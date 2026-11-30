@@ -41,32 +41,36 @@ public final class PolishContract {
                 new Lexicon.Entry("2", "ChatGPT", Lexicon.AI_TOOLS, 0, 0, 0));
         EditorContext editor = EditorContext.of("前".repeat(310), "后".repeat(310));
         Polish.PromptAsset prompt = () -> Files.newInputStream(Path.of("engine/polish.txt"));
+        Polish.PromptAsset styles = () -> Files.newInputStream(Path.of("engine/polish-styles.json"));
+        JSONObject expectedStyles = new JSONObject(Files.readString(Path.of("engine/polish-styles.json")));
         expectFailure(() -> Polish.generate(Map.of(), () -> {
             throw new AssertionError("Disabled configuration tried to read the prompt");
+        }, () -> {
+            throw new AssertionError("Disabled configuration tried to read polish-styles.json");
         }, original, app, Lexicon.AI_TOOLS, editor, terms));
         check(requests == 0, "Disabled configuration sent a request");
 
         Map<String, ?> generic = config("https://text.example.test/v1/");
         Map<String, ?> deepseek = config("https://api.deepseek.com/v1");
-        check(content.equals(Polish.generate(generic, prompt, original, app, Lexicon.AI_TOOLS, editor, terms)), "Changed mixed-language response");
+        check(content.equals(Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms)), "Changed mixed-language response");
         JSONObject genericPayload = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
         check(!genericPayload.getJSONObject("AUDIO_CONTEXT").has("lexicon"), "Text API must not receive lexicon entries");
         Files.writeString(output.resolve("generic.json"), sent);
         content = "我想预约周四下午三点。";
-        check(content.equals(Polish.generate(deepseek, prompt, original, app, Lexicon.GLOBAL, EditorContext.EMPTY, List.of())), "Changed Chinese response");
+        check(content.equals(Polish.generate(deepseek, prompt, styles, original, app, Lexicon.GLOBAL, EditorContext.EMPTY, List.of())), "Changed Chinese response");
         Files.writeString(output.resolve("deepseek.json"), sent);
 
         status = "length";
-        expectFailure(() -> Polish.generate(generic, prompt, original, app, Lexicon.AI_TOOLS, editor, terms));
+        expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
         status = "stop";
         content = "   ";
-        expectFailure(() -> Polish.generate(generic, prompt, original, app, Lexicon.AI_TOOLS, editor, terms));
+        expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
         content = null;
-        expectFailure(() -> Polish.generate(generic, prompt, original, app, Lexicon.AI_TOOLS, editor, terms));
+        expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
         responseCode = 401;
-        expectFailure(() -> Polish.generate(generic, prompt, original, app, Lexicon.AI_TOOLS, editor, terms));
+        expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
         responseCode = 302;
-        expectFailure(() -> Polish.generate(generic, prompt, original, app, Lexicon.AI_TOOLS, editor, terms));
+        expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
         check(requests == 7, "Unexpected extra or missing request");
 
         responseCode = 200;
@@ -86,7 +90,7 @@ public final class PolishContract {
         check(CorrectionWindow.replacement("跟沈燕开会", "跟沈燕开会！") == null, "punctuation was learned");
         check(CorrectionWindow.replacement("跟沈燕开会", "跟沈燕") == null, "deletion was learned");
 
-        // Per-app auto-routing and specialized vs general INSTRUCTION contract
+        // Per-app auto-routing with single unified polish-styles.json contract across all models
         check(Lexicon.GLOBAL.equals(Lexicon.applicationGroup("com.tencent.mm")), "Lexicon group changed for WeChat");
         check("messaging".equals(Polish.applicationCategory("com.tencent.mm")), "WeChat category mismatch");
         check("document".equals(Polish.applicationCategory("md.obsidian")), "Obsidian category mismatch");
@@ -96,51 +100,51 @@ public final class PolishContract {
 
         content = "测试结果";
         Map<String, Object> deepseekAuto = new java.util.HashMap<>(config("https://api.deepseek.com/v1"));
-        Polish.generate(deepseekAuto, prompt, "其实今天先这样吧", "com.tencent.mm",
+        Polish.generate(deepseekAuto, prompt, styles, "其实今天先这样吧", "com.tencent.mm",
                 Polish.applicationCategory("com.tencent.mm"), EditorContext.EMPTY, List.of());
         JSONObject imGeneral = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
         JSONArray imCategories = imGeneral.getJSONObject("AUDIO_CONTEXT").getJSONObject("application").getJSONArray("categories");
         check(imCategories.length() == 1 && "messaging".equals(imCategories.getString(0)),
                 "Messaging category missing");
-        check(Polish.IM_INSTRUCTION_GENERAL.equals(imGeneral.getString("INSTRUCTION")),
-                "General model did not get expanded IM instruction");
+        check(expectedStyles.getString("即时消息").equals(imGeneral.getString("INSTRUCTION")),
+                "General model did not receive unified IM instruction");
 
         Map<String, Object> specializedAuto = new java.util.HashMap<>(Map.of(
                 "enabled", true, "endpoint", "https://text.example.test/v1/", "model", "yanmo-correct-4b-cot"));
-        Polish.generate(specializedAuto, prompt, "其实今天先这样吧", "com.tencent.mm",
+        Polish.generate(specializedAuto, prompt, styles, "其实今天先这样吧", "com.tencent.mm",
                 Polish.applicationCategory("com.tencent.mm"), EditorContext.EMPTY, List.of());
         JSONObject imSpecialized = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
-        check(Polish.IM_INSTRUCTION_SPECIALIZED.equals(imSpecialized.getString("INSTRUCTION")),
-                "Specialized model did not get v12 IM instruction");
+        check(expectedStyles.getString("即时消息").equals(imSpecialized.getString("INSTRUCTION")),
+                "Specialized model did not receive unified IM instruction");
 
-        Polish.generate(deepseekAuto, prompt, "本次修复两个问题", "md.obsidian",
+        Polish.generate(deepseekAuto, prompt, styles, "本次修复两个问题", "md.obsidian",
                 Polish.applicationCategory("md.obsidian"), EditorContext.EMPTY, List.of());
         JSONObject docGeneral = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
-        check(Polish.DOC_INSTRUCTION_GENERAL.equals(docGeneral.getString("INSTRUCTION")),
-                "General model did not get expanded document instruction");
+        check(expectedStyles.getString("文档段落").equals(docGeneral.getString("INSTRUCTION")),
+                "General model did not receive unified document instruction");
 
-        Polish.generate(specializedAuto, prompt, "本次修复两个问题", "md.obsidian",
+        Polish.generate(specializedAuto, prompt, styles, "本次修复两个问题", "md.obsidian",
                 Polish.applicationCategory("md.obsidian"), EditorContext.EMPTY, List.of());
         JSONObject docSpecialized = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
-        check(Polish.DOC_INSTRUCTION_SPECIALIZED.equals(docSpecialized.getString("INSTRUCTION")),
-                "Specialized model did not get v12 document instruction");
+        check(expectedStyles.getString("文档段落").equals(docSpecialized.getString("INSTRUCTION")),
+                "Specialized model did not receive unified document instruction");
 
         Map<String, Object> manualNatural = new java.util.HashMap<>(deepseekAuto);
         manualNatural.put("style", Polish.STYLE_NATURAL);
-        Polish.generate(manualNatural, prompt, "其实今天先这样吧", "com.tencent.mm",
+        Polish.generate(manualNatural, prompt, styles, "其实今天先这样吧", "com.tencent.mm",
                 Polish.applicationCategory("com.tencent.mm"), EditorContext.EMPTY, List.of());
         JSONObject overrideNatural = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
         check("".equals(overrideNatural.getString("INSTRUCTION")), "Manual natural style failed to override messaging category");
 
         Map<String, Object> manualIm = new java.util.HashMap<>(deepseekAuto);
         manualIm.put("style", Polish.STYLE_MESSAGE);
-        Polish.generate(manualIm, prompt, "帮我看看这个报错", "com.openai.chatgpt",
+        Polish.generate(manualIm, prompt, styles, "帮我看看这个报错", "com.openai.chatgpt",
                 Polish.applicationCategory("com.openai.chatgpt"), EditorContext.EMPTY, List.of());
         JSONObject overrideIm = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
         JSONArray overrideImCategories = overrideIm.getJSONObject("AUDIO_CONTEXT").getJSONObject("application").getJSONArray("categories");
         check(overrideImCategories.length() == 1 && "ai_tools".equals(overrideImCategories.getString(0)),
                 "ai_tools category lost on manual IM override");
-        check(Polish.IM_INSTRUCTION_GENERAL.equals(overrideIm.getString("INSTRUCTION")),
+        check(expectedStyles.getString("即时消息").equals(overrideIm.getString("INSTRUCTION")),
                 "Manual IM override failed on ai_tools");
     }
 
