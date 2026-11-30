@@ -56,7 +56,11 @@ Sound Software 的同签名 Binder 接口读取有明确长度的 WAV 描述符�
 - **[acpm（Android AI SDK）](https://github.com/Happenmass/acpm)**（推荐 `v0.1.2+`）：提供高通 HTP 端侧本地听写与 Binder 推理服务，需使用与言墨一致的发布证书签名；支持 `asrHints` 热词/光标上下文提示及按请求 ID 对照的双端失败诊断（旧版 `0.1.1` 可基础本地听写）。
 - **[acpm-desktop（AcpmRuntime）](https://github.com/Happenmass/acpm-desktop)**（推荐 `v0.1.0+`）：作为局域网 / 自建端到端加密同步仓节点，配合言墨「设置 → 跨设备同步」实现 Mac 与 Android 之间的文稿、音频/截屏附件及词库加密同步。
 
-## 新增功能（`yanmo.20`）
+## 新增功能（`yanmo.21`）
+
+- **流式 ASR 收尾防漏防截断**：松手停止录音后额外排空 `AudioRecord` 硬件残留缓冲；队列收尾时将未消费的末尾流式分块直接并入 `stream/finish` 一次性解码；当 `finishStream` 返回空文本时自动回退完整段 WAV 兜底识别，消除句末漏字与误识别。
+
+## 历史功能（`yanmo.20`）
 
 - **热词仅用于语音识别（同步 Mac 端）**：个人词库仅作为热词传入本地 ASR（`asrHints` / 流式识别），不再发送至文字后处理（自然整理）语言模型（移除 `AUDIO_CONTEXT.lexicon`），同步最新 `engine/polish.txt` 与 `engine/correction-terms.txt` 提示词。
 

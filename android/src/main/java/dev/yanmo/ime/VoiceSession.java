@@ -497,29 +497,42 @@ public final class VoiceSession {
                                 coalesced.write(next.pcm16, 0, next.pcm16.length);
                             }
                         }
-                        byte[] combined = coalesced.toByteArray();
-                        if (combined.length == 0) continue;
-                        try {
-                            LocalAsr.StreamChunk chunk = client.feedStreamChunk(sessionId, combined);
-                            fedAnyInSegment = true;
-                            String prior = raw.toString();
-                            String confirmedPreview = chunk.confirmed.isEmpty()
-                                    ? prior
-                                    : AdaptiveVad.joinTranscript(prior, chunk.confirmed);
-                            String provisionalPreview = chunk.provisional;
-                            recording.lastConfirmedPreview = confirmedPreview;
-                            main.post(() -> {
-                                if (active != recording || destroyed || recording.cancelled || recording.stopped) return;
-                                listener.onVoicePreview(confirmedPreview, provisionalPreview);
-                            });
-                        } catch (Exception error) {
-                            streaming = false;
-                            recording.streamingActive = false;
-                            client.closeStream(sessionId);
-                            streamClosed = true;
-                            recording.event("流式分块异常，切换分段回退 · " + error.getClass().getSimpleName());
+                        StreamEvent terminal = segmentQueue.peek();
+                        if (!recording.cancelled && !destroyed && terminal != null
+                                && (terminal.kind == EventKind.SEGMENT_BOUNDARY || terminal.kind == EventKind.FINISH)) {
+                            segmentQueue.poll();
+                            if (terminal.pcm16 != null && terminal.pcm16.length > 0) {
+                                coalesced.write(terminal.pcm16, 0, terminal.pcm16.length);
+                            }
+                            byte[] mergedTail = coalesced.toByteArray();
+                            event = terminal.kind == EventKind.SEGMENT_BOUNDARY
+                                    ? StreamEvent.segmentBoundary(mergedTail, terminal.fallbackWav)
+                                    : StreamEvent.finish(mergedTail, terminal.fallbackWav);
+                        } else {
+                            byte[] combined = coalesced.toByteArray();
+                            if (combined.length == 0) continue;
+                            try {
+                                LocalAsr.StreamChunk chunk = client.feedStreamChunk(sessionId, combined);
+                                fedAnyInSegment = true;
+                                String prior = raw.toString();
+                                String confirmedPreview = chunk.confirmed.isEmpty()
+                                        ? prior
+                                        : AdaptiveVad.joinTranscript(prior, chunk.confirmed);
+                                String provisionalPreview = chunk.provisional;
+                                recording.lastConfirmedPreview = confirmedPreview;
+                                main.post(() -> {
+                                    if (active != recording || destroyed || recording.cancelled || recording.stopped) return;
+                                    listener.onVoicePreview(confirmedPreview, provisionalPreview);
+                                });
+                            } catch (Exception error) {
+                                streaming = false;
+                                recording.streamingActive = false;
+                                client.closeStream(sessionId);
+                                streamClosed = true;
+                                recording.event("流式分块异常，切换分段回退 · " + error.getClass().getSimpleName());
+                            }
+                            continue;
                         }
-                        continue;
                     }
 
                     EditorContext segContext = EditorContext.of(
@@ -529,19 +542,24 @@ public final class VoiceSession {
                     String recognized = "";
                     if (event.kind == EventKind.SEGMENT_BOUNDARY) {
                         if (streaming) {
-                            try {
-                                recognized = client.finishStream(sessionId, event.pcm16, false);
-                            } catch (Exception error) {
-                                streaming = false;
-                                recording.streamingActive = false;
-                                client.closeStream(sessionId);
-                                streamClosed = true;
-                                showFallbackProcessing(recording);
-                                if (event.fallbackWav != null && event.fallbackWav.length > WAV_HEADER) {
-                                    recognized = client.transcribeWindow(event.fallbackWav, hotwords, segContext);
-                                } else {
-                                    throw error;
+                            if (fedAnyInSegment || (event.pcm16 != null && event.pcm16.length > 0)) {
+                                try {
+                                    recognized = client.finishStream(sessionId, event.pcm16, false);
+                                } catch (Exception error) {
+                                    streaming = false;
+                                    recording.streamingActive = false;
+                                    client.closeStream(sessionId);
+                                    streamClosed = true;
+                                    showFallbackProcessing(recording);
+                                    if (event.fallbackWav != null && event.fallbackWav.length > WAV_HEADER) {
+                                        recognized = client.transcribeWindow(event.fallbackWav, hotwords, segContext);
+                                    } else {
+                                        throw error;
+                                    }
                                 }
+                            }
+                            if (isBlank(recognized) && event.fallbackWav != null && event.fallbackWav.length > WAV_HEADER) {
+                                recognized = client.transcribeWindow(event.fallbackWav, hotwords, segContext);
                             }
                         } else if (event.fallbackWav != null && event.fallbackWav.length > WAV_HEADER) {
                             showFallbackProcessing(recording);
@@ -589,6 +607,10 @@ public final class VoiceSession {
                             client.closeStream(sessionId);
                             streamClosed = true;
                         }
+                        if (isBlank(recognized) && event.fallbackWav != null && event.fallbackWav.length > WAV_HEADER) {
+                            showFallbackProcessing(recording);
+                            recognized = client.transcribeWindow(event.fallbackWav, hotwords, segContext);
+                        }
                     } else if (event.fallbackWav != null && event.fallbackWav.length > WAV_HEADER) {
                         showFallbackProcessing(recording);
                         recognized = client.transcribeWindow(event.fallbackWav, hotwords, segContext);
@@ -604,6 +626,10 @@ public final class VoiceSession {
             }
         }
         return raw.toString();
+    }
+
+    private static boolean isBlank(String text) {
+        return text == null || text.trim().isEmpty();
     }
 
     private void showFallbackProcessing(Recording recording) {
@@ -808,6 +834,7 @@ public final class VoiceSession {
         byte[] buffer = new byte[3200];
         AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuffer, buffer.length));
+        boolean micStopped = false;
         try {
             if (mic.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("Microphone unavailable");
             mic.startRecording();
@@ -823,9 +850,22 @@ public final class VoiceSession {
                     throw new IOException("Microphone read failed");
                 }
             }
+            if (mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                mic.stop();
+                micStopped = true;
+            }
+            for (int drains = 0; drains < 32 && output.size() < byteLimit; drains++) {
+                int available = Math.min(buffer.length, byteLimit - output.size());
+                int count = mic.read(buffer, 0, available, AudioRecord.READ_NON_BLOCKING);
+                if (count > 0 && count % FRAME_BYTES == 0) {
+                    output.write(buffer, 0, count);
+                } else {
+                    break;
+                }
+            }
         } finally {
             try {
-                if (mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop();
+                if (!micStopped && mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop();
             } finally {
                 mic.release();
             }
