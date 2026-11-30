@@ -43,7 +43,8 @@
         "filter": [
           "polish.txt",
           "prompt.txt",
-          "correction-terms.txt"
+          "correction-terms.txt",
+          "polish-styles.json"
         ]
       }
     ],

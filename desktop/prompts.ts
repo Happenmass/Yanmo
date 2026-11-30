@@ -4,6 +4,7 @@ import type { ASRResult, Language } from './shared';
 
 export interface PromptTemplates {
   polish: string;
+  polishStyles: Record<string, string>;
   system: string;
   correction: string;
 }
@@ -11,6 +12,7 @@ export interface PromptTemplates {
 export function loadPromptTemplates(promptsDir: string): PromptTemplates {
   return {
     polish: readFileSync(join(promptsDir, 'polish.txt'), 'utf8'),
+    polishStyles: JSON.parse(readFileSync(join(promptsDir, 'polish-styles.json'), 'utf8')) as Record<string, string>,
     system: readFileSync(join(promptsDir, 'prompt.txt'), 'utf8'),
     correction: readFileSync(join(promptsDir, 'correction-terms.txt'), 'utf8'),
   };

@@ -924,8 +924,8 @@ export class InferenceService implements InferenceClient {
           resultText = generated.text;
           processed = false;
         } else {
-          const activeTextModel = request.online.text ? request.online.text.model : request.acpm.textModel;
-          const instruction = polishInstructionForStyle(request.style, request.context.category, { model: activeTextModel });
+          const instruction = this.templates.polishStyles[effectiveStyle]
+            ?? polishInstructionForStyle(request.style, request.context.category);
           const payload = buildPolishPayload({ ...promptBase, instruction });
           const generated = await this.generateText(
             request,

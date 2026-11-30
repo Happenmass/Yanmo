@@ -17,10 +17,10 @@
 
 消息只有两条：固定 `system = polish.txt`，最后一条 `user = JSON`。不向system插入应用、语言、时间或随机ID。JSON序列化保留固定字段顺序：
 
-1. `INSTRUCTION`：保持 `engine/polish.txt` 与 `AUDIO_CONTEXT` 路由合同不变，按模型是否经过言墨风格专项微调（`yanmo-correct-*`）分发：
-   - **自然整理**：始终为空 `""`（由 `polish.txt` 完整定义）。
-   - **即时消息**：专项模型（`yanmo-correct-*`）使用训练一致的短规则「整理为即时消息。尽量保留个人表达习惯、副词与原句节奏，仅去除停顿语气词、口吃、重复与逻辑改口。」；通用在线模型使用扩展规则，明确要求保留态度/程度副词与口语节奏、不得改写成书面语或大幅重组。
-   - **文档段落**：专项模型使用训练一致的「整理为文档段落。」；通用在线模型使用扩展规则，要求以规范连贯的书面语组织段落、自然分段并完整保留事实数字、不编造标题。
+1. `INSTRUCTION`：保持 `engine/polish.txt` 与 `AUDIO_CONTEXT` 路由合同不变，由唯一共享配置文件 [polish-styles.json](../engine/polish-styles.json) 统一管理，Mac、Android、本地 `yanmo-correct-*` 与通用在线模型共用同一份风格指令（不再按模型拆分两套文案）：
+   - **自然整理**：`""`（由 `polish.txt` 完整定义）。
+   - **即时消息**：「整理为即时消息。尽量保留说话人的个人表达习惯、态度与程度副词、口语措辞和原句节奏，不要改写成正式书面语或大幅压缩重组句式；仅修正识别错字，并去除无意义的停顿语气词、口吃、重复与明确改口。」
+   - **文档段落**：「整理为文档段落。使用规范、连贯、得体的书面语组织句子和段落，去除口语化过渡与碎句，不同要点自然分段；完整保留全部事实、条件、数字与态度，不编造标题或原文未提及的结论。」
    - **按应用自动（Mac 与 Android 新默认）**：`messaging` 路由到即时消息，`document` 路由到文档段落，其余（`email`、`ai_tools`、`code_editor`、`general`）路由到自然整理；显式选择固定风格时全局覆盖。
 2. `AUDIO_CONTEXT`：`application.categories/name`、`background_screen_text`。当前桌面传入应用信息，屏幕文字为空数组。
 3. `context`：`text_before_cursor`、`text_after_cursor`，各最多300字，读取关闭或不可用时为空。

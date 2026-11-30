@@ -12,9 +12,7 @@ import {
   AUTO_STYLE,
   defaultSettings,
   DOC_POLISH_INSTRUCTION,
-  DOC_POLISH_INSTRUCTION_GENERAL,
   IM_POLISH_INSTRUCTION,
-  IM_POLISH_INSTRUCTION_GENERAL,
   TaskEvent,
 } from '../shared';
 
@@ -529,7 +527,7 @@ test('InferenceService 流式 ASR 预览在旧版 404 或在线 ASR 下优雅降
   }
 });
 
-test('InferenceService 按应用自动切换默认风格并区分专用模型与通用模型 INSTRUCTION', async () => {
+test('InferenceService 按应用自动切换默认风格且本地/在线模型共用统一 INSTRUCTION', async () => {
   const sentPayloads: Record<string, unknown>[] = [];
   const service = new InferenceService({
     promptsDir,
@@ -553,14 +551,13 @@ test('InferenceService 按应用自动切换默认风格并区分专用模型与
     text: { base_url: 'https://api.example.com/v1', model: 'yanmo-correct-4b-cot', api_key: 'sk' },
   };
   const cases = [
-    // 1. General online model (deepseek-chat) gets expanded IM / DOC rules
-    { style: AUTO_STYLE, category: 'messaging', application: '微信', online: onlineGeneral, expectedInstruction: IM_POLISH_INSTRUCTION_GENERAL },
-    { style: AUTO_STYLE, category: 'document', application: 'Notion', online: onlineGeneral, expectedInstruction: DOC_POLISH_INSTRUCTION_GENERAL },
+    // Both online general models and specialized yanmo-correct models receive the same unified INSTRUCTION
+    { style: AUTO_STYLE, category: 'messaging', application: '微信', online: onlineGeneral, expectedInstruction: IM_POLISH_INSTRUCTION },
+    { style: AUTO_STYLE, category: 'document', application: 'Notion', online: onlineGeneral, expectedInstruction: DOC_POLISH_INSTRUCTION },
     { style: AUTO_STYLE, category: 'ai_tools', application: 'Antigravity', online: onlineGeneral, expectedInstruction: '' },
     { style: AUTO_STYLE, category: 'general', application: 'Safari', online: onlineGeneral, expectedInstruction: '' },
-    { style: '即时消息', category: 'ai_tools', application: 'Antigravity', online: onlineGeneral, expectedInstruction: IM_POLISH_INSTRUCTION_GENERAL },
+    { style: '即时消息', category: 'ai_tools', application: 'Antigravity', online: onlineGeneral, expectedInstruction: IM_POLISH_INSTRUCTION },
     { style: '自然整理', category: 'messaging', application: '微信', online: onlineGeneral, expectedInstruction: '' },
-    // 2. Specialized yanmo-correct model gets exact trained short IM / DOC instructions
     { style: AUTO_STYLE, category: 'messaging', application: '微信', online: onlineSpecialized, expectedInstruction: IM_POLISH_INSTRUCTION },
     { style: AUTO_STYLE, category: 'document', application: 'Notion', online: onlineSpecialized, expectedInstruction: DOC_POLISH_INSTRUCTION },
     { style: AUTO_STYLE, category: 'ai_tools', application: 'Antigravity', online: onlineSpecialized, expectedInstruction: '' },
@@ -584,7 +581,7 @@ test('InferenceService 按应用自动切换默认风格并区分专用模型与
     assert.equal(sentPayloads[idx]!.INSTRUCTION, item.expectedInstruction);
   }
 
-  // 3. Local AcpmRuntime (yanmo-correct-4b-cot) uses specialized short instructions over local HTTP
+  // Local AcpmRuntime (yanmo-correct-4b-cot) uses the exact same unified instructions over local HTTP
   const acpmPayloads: Record<string, unknown>[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
