@@ -22,10 +22,13 @@ import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -35,6 +38,79 @@ import javax.crypto.spec.GCMParameterSpec;
 final class Polish {
     private static final String KEY_ALIAS = "yanmo-text-api";
     private static final String CIPHER = "AES/GCM/NoPadding";
+    private static final String STYLE_KEY = "style";
+
+    static final String STYLE_AUTO = "按应用自动";
+    static final String STYLE_NATURAL = "自然整理";
+    static final String STYLE_MESSAGE = "即时消息";
+    static final String STYLE_DOCUMENT = "文档段落";
+    static final List<String> STYLES = Collections.unmodifiableList(Arrays.asList(
+            STYLE_AUTO, STYLE_NATURAL, STYLE_MESSAGE, STYLE_DOCUMENT));
+
+    static final String IM_INSTRUCTION_SPECIALIZED =
+            "整理为即时消息。尽量保留个人表达习惯、副词与原句节奏，仅去除停顿语气词、口吃、重复与逻辑改口。";
+    static final String IM_INSTRUCTION_GENERAL =
+            "整理为即时消息。尽量保留说话人的个人表达习惯、态度与程度副词、口语措辞和原句节奏，不要改写成正式书面语或大幅压缩重组句式；仅修正识别错字，并去除无意义的停顿语气词、口吃、重复与明确改口。";
+    static final String DOC_INSTRUCTION_SPECIALIZED = "整理为文档段落。";
+    static final String DOC_INSTRUCTION_GENERAL =
+            "整理为文档段落。使用规范、连贯、得体的书面语组织句子和段落，去除口语化过渡与碎句，不同要点自然分段；完整保留全部事实、条件、数字与态度，不编造标题或原文未提及的结论。";
+
+    private static final Set<String> MESSAGING_APPS = new HashSet<>(Arrays.asList(
+            "com.tencent.mm",
+            "com.tencent.wework",
+            "com.ss.android.lark",
+            "com.ss.android.lark.kami",
+            "com.alibaba.android.rimet",
+            "com.tencent.mobileqq",
+            "com.tencent.tim",
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram",
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "com.Slack",
+            "com.discord",
+            "jp.naver.line.android",
+            "org.thoughtcrime.securesms",
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.hihonor.mms",
+            "com.huawei.mms",
+            "com.samsung.android.messaging",
+            "com.facebook.orca"
+    ));
+
+    private static final Set<String> DOCUMENT_APPS = new HashSet<>(Arrays.asList(
+            "md.obsidian",
+            "com.notion.id",
+            "cn.wps.moffice_eng",
+            "com.google.android.apps.docs",
+            "com.google.android.apps.docs.editors.docs",
+            "com.microsoft.office.word",
+            "com.microsoft.office.onenote",
+            "com.tencent.docs",
+            "com.yuque.mobile.android.app",
+            "com.flomoapp.flomo",
+            "com.yinxiang",
+            "com.evernote",
+            "com.hihonor.notepad",
+            "com.huawei.notepad",
+            "com.miui.notes",
+            "com.coloros.note",
+            "com.samsung.android.app.notes",
+            "com.google.android.keep",
+            "com.craft.docs",
+            "com.bear.notes"
+    ));
+
+    private static final Set<String> EMAIL_APPS = new HashSet<>(Arrays.asList(
+            "com.google.android.gm",
+            "com.microsoft.office.outlook",
+            "com.tencent.androidqqmail",
+            "com.netease.mobimail",
+            "com.netease.mail",
+            "com.readdle.spark"
+    ));
 
     private Polish() {}
 
@@ -50,6 +126,58 @@ final class Polish {
 
     static boolean enabled(Context context) {
         return settings(context).getBoolean("enabled", false);
+    }
+
+    static String style(Context context) {
+        Object value = settings(context).getAll().get(STYLE_KEY);
+        if (value instanceof String && STYLES.contains(value)) return (String) value;
+        return STYLE_AUTO;
+    }
+
+    static void setStyle(Context context, String style) {
+        if (!STYLES.contains(style)) throw new IllegalArgumentException("无效的整理风格。");
+        settings(context).edit().putString(STYLE_KEY, style).apply();
+    }
+
+    static String applicationCategory(String packageName) {
+        if (packageName == null || packageName.isEmpty()) return "general";
+        if (MESSAGING_APPS.contains(packageName)) return "messaging";
+        if (DOCUMENT_APPS.contains(packageName)) return "document";
+        if (EMAIL_APPS.contains(packageName)) return "email";
+        if (Lexicon.AI_TOOLS.equals(Lexicon.applicationGroup(packageName))) return "ai_tools";
+        return "general";
+    }
+
+    static boolean isSpecializedModel(String model) {
+        return model != null && model.trim().toLowerCase(Locale.ROOT).contains("yanmo-correct");
+    }
+
+    static String resolveEffectiveStyle(String style, String category) {
+        if (STYLE_NATURAL.equals(style) || STYLE_MESSAGE.equals(style) || STYLE_DOCUMENT.equals(style)) {
+            return style;
+        }
+        if ("messaging".equals(category)) return STYLE_MESSAGE;
+        if ("document".equals(category)) return STYLE_DOCUMENT;
+        return STYLE_NATURAL;
+    }
+
+    static String instructionFor(String style, String category, String model) {
+        boolean specialized = isSpecializedModel(model);
+        String resolved = resolveEffectiveStyle(style, category);
+        if (STYLE_MESSAGE.equals(resolved)) {
+            return specialized ? IM_INSTRUCTION_SPECIALIZED : IM_INSTRUCTION_GENERAL;
+        }
+        if (STYLE_DOCUMENT.equals(resolved)) {
+            return specialized ? DOC_INSTRUCTION_SPECIALIZED : DOC_INSTRUCTION_GENERAL;
+        }
+        return "";
+    }
+
+    private static String resolveCategory(String application, String groupOrCategory) {
+        if (groupOrCategory != null && !groupOrCategory.isEmpty() && !Lexicon.GLOBAL.equals(groupOrCategory)) {
+            return groupOrCategory;
+        }
+        return applicationCategory(application);
     }
 
     static synchronized void save(Context context, boolean enabled, String endpoint,
@@ -87,11 +215,17 @@ final class Polish {
 
     static String generate(Map<String, ?> preferences, PromptAsset asset, String original, String application,
                            String group, EditorContext editor, List<Lexicon.Entry> lexicon) throws Exception {
+        String category = resolveCategory(application, group);
+        Object rawStyle = preferences.get(STYLE_KEY);
+        String style = rawStyle instanceof String && STYLES.contains(rawStyle) ? (String) rawStyle : STYLE_AUTO;
+        Object rawModel = preferences.get("model");
+        String model = rawModel instanceof String ? (String) rawModel : "";
+        String instruction = instructionFor(style, category, model);
         String payload = new JSONStringer().object()
-                .key("INSTRUCTION").value("")
+                .key("INSTRUCTION").value(instruction)
                 .key("AUDIO_CONTEXT").object()
                     .key("application").object()
-                        .key("categories").array().value(Lexicon.GLOBAL.equals(group) ? "general" : group).endArray()
+                        .key("categories").array().value(category).endArray()
                         .key("name").value(application)
                     .endObject()
                     .key("background_screen_text").array().endArray()

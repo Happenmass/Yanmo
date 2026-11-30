@@ -314,7 +314,8 @@ public final class VoiceSession {
                             listener.onVoiceState(POLISHING);
                         }
                     });
-                    String polished = Polish.generate(app, raw, recording.application, recording.group,
+                    String polished = Polish.generate(app, raw, recording.application,
+                            Polish.applicationCategory(recording.application),
                             recording.context, Collections.emptyList());
                     if (polished.trim().isEmpty()) {
                         failure = "文字 API 返回空结果";

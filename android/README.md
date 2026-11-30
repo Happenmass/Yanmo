@@ -56,7 +56,12 @@ Sound Software 的同签名 Binder 接口读取有明确长度的 WAV 描述符�
 - **[acpm（Android AI SDK）](https://github.com/Happenmass/acpm)**（推荐 `v0.1.2+`）：提供高通 HTP 端侧本地听写与 Binder 推理服务，需使用与言墨一致的发布证书签名；支持 `asrHints` 热词/光标上下文提示及按请求 ID 对照的双端失败诊断（旧版 `0.1.1` 可基础本地听写）。
 - **[acpm-desktop（AcpmRuntime）](https://github.com/Happenmass/acpm-desktop)**（推荐 `v0.1.0+`）：作为局域网 / 自建端到端加密同步仓节点，配合言墨「设置 → 跨设备同步」实现 Mac 与 Android 之间的文稿、音频/截屏附件及词库加密同步。
 
-## 新增功能（`yanmo.21`）
+## 新增功能（`yanmo.22`）
+
+- **按应用自动切换整理风格（「设置 → 整理风格」）**：默认启用「按应用自动」，聊天应用（微信、企业微信、飞书、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、LINE、系统短信等）自动路由至「即时消息」，文档/笔记应用（Obsidian、Notion、WPS、Google Docs、Word、flomo 等）路由至「文档段落」，其余应用使用「自然整理」；也支持手动选择固定风格全局覆盖。
+- **专项模型与通用模型指令分化**：保持 `engine/polish.txt` 冻结不变；调用 `yanmo-correct-*` 专项微调模型时沿用 `style-v12` 训练一致的简洁指令，调用 DeepSeek / OpenAI 等通用在线模型时自动发送扩写后的即时消息（保留态度副词与原句节奏）与文档段落（书面化组织与自然分段）细则。
+
+## 历史功能（`yanmo.21`）
 
 - **流式 ASR 收尾防漏防截断**：松手停止录音后额外排空 `AudioRecord` 硬件残留缓冲；队列收尾时将未消费的末尾流式分块直接并入 `stream/finish` 一次性解码；当 `finishStream` 返回空文本时自动回退完整段 WAV 兜底识别，消除句末漏字与误识别。
 

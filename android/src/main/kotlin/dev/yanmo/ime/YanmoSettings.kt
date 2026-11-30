@@ -3,9 +3,11 @@ package dev.yanmo.ime
 import android.Manifest
 import android.content.pm.PackageManager
 import android.view.View
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.twotone.Mic
 import androidx.compose.material.icons.twotone.Screenshot
 import androidx.compose.material.icons.twotone.SystemUpdate
 import androidx.compose.material.icons.twotone.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -29,14 +32,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
@@ -103,6 +109,8 @@ internal class YanmoSettings(
         val model = api.getString("model", "").orEmpty()
         val configured = endpoint.isNotBlank() && model.isNotBlank()
         var enabled by remember { mutableStateOf(Polish.enabled(activity)) }
+        var style by remember { mutableStateOf(Polish.style(activity)) }
+        var showStyleDialog by remember { mutableStateOf(false) }
         var readContext by remember { mutableStateOf(EditorContext.enabled(activity)) }
         var error by remember { mutableStateOf<String?>(null) }
         SettingsPage("设置") {
@@ -149,6 +157,15 @@ internal class YanmoSettings(
                 )
                 SettingsRowDivider()
                 SettingsItem(
+                    icon = Icons.TwoTone.Description,
+                    title = "整理风格",
+                    subtitle = "默认按当前应用自动切换：聊天用即时消息，文档用文档段落，其余用自然整理；手动指定时全局固定",
+                    status = style,
+                    onClick = { showStyleDialog = true },
+                    showArrow = true,
+                )
+                SettingsRowDivider()
+                SettingsItem(
                     icon = Icons.TwoTone.Tune,
                     title = "文字 API",
                     subtitle = "服务地址、模型与密钥",
@@ -157,6 +174,42 @@ internal class YanmoSettings(
                     showArrow = true,
                 )
                 error?.let { SettingsError(it) }
+            }
+            if (showStyleDialog) {
+                AlertDialog(
+                    onDismissRequest = { showStyleDialog = false },
+                    title = { Text("整理风格") },
+                    text = {
+                        Column {
+                            Polish.STYLES.forEach { option ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            Polish.setStyle(activity, option)
+                                            style = option
+                                            showStyleDialog = false
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(
+                                        selected = style == option,
+                                        onClick = {
+                                            Polish.setStyle(activity, option)
+                                            style = option
+                                            showStyleDialog = false
+                                        },
+                                    )
+                                    Text(option, modifier = Modifier.padding(start = 8.dp))
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showStyleDialog = false }) { Text("关闭") }
+                    },
+                )
             }
             SettingsSection("隐私与存储") {
                 SettingsToggleItem(

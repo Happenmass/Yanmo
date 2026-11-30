@@ -85,6 +85,63 @@ public final class PolishContract {
         check(CorrectionWindow.replacement("跟沈燕开会", "跟沈燕开会。下午继续") == null, "continuation was learned");
         check(CorrectionWindow.replacement("跟沈燕开会", "跟沈燕开会！") == null, "punctuation was learned");
         check(CorrectionWindow.replacement("跟沈燕开会", "跟沈燕") == null, "deletion was learned");
+
+        // Per-app auto-routing and specialized vs general INSTRUCTION contract
+        check(Lexicon.GLOBAL.equals(Lexicon.applicationGroup("com.tencent.mm")), "Lexicon group changed for WeChat");
+        check("messaging".equals(Polish.applicationCategory("com.tencent.mm")), "WeChat category mismatch");
+        check("document".equals(Polish.applicationCategory("md.obsidian")), "Obsidian category mismatch");
+        check("email".equals(Polish.applicationCategory("com.google.android.gm")), "Gmail category mismatch");
+        check("ai_tools".equals(Polish.applicationCategory("com.openai.chatgpt")), "ChatGPT category mismatch");
+        check("general".equals(Polish.applicationCategory("com.unknown.app")), "Unknown app category mismatch");
+
+        content = "测试结果";
+        Map<String, Object> deepseekAuto = new java.util.HashMap<>(config("https://api.deepseek.com/v1"));
+        Polish.generate(deepseekAuto, prompt, "其实今天先这样吧", "com.tencent.mm",
+                Polish.applicationCategory("com.tencent.mm"), EditorContext.EMPTY, List.of());
+        JSONObject imGeneral = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        JSONArray imCategories = imGeneral.getJSONObject("AUDIO_CONTEXT").getJSONObject("application").getJSONArray("categories");
+        check(imCategories.length() == 1 && "messaging".equals(imCategories.getString(0)),
+                "Messaging category missing");
+        check(Polish.IM_INSTRUCTION_GENERAL.equals(imGeneral.getString("INSTRUCTION")),
+                "General model did not get expanded IM instruction");
+
+        Map<String, Object> specializedAuto = new java.util.HashMap<>(Map.of(
+                "enabled", true, "endpoint", "https://text.example.test/v1/", "model", "yanmo-correct-4b-cot"));
+        Polish.generate(specializedAuto, prompt, "其实今天先这样吧", "com.tencent.mm",
+                Polish.applicationCategory("com.tencent.mm"), EditorContext.EMPTY, List.of());
+        JSONObject imSpecialized = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        check(Polish.IM_INSTRUCTION_SPECIALIZED.equals(imSpecialized.getString("INSTRUCTION")),
+                "Specialized model did not get v12 IM instruction");
+
+        Polish.generate(deepseekAuto, prompt, "本次修复两个问题", "md.obsidian",
+                Polish.applicationCategory("md.obsidian"), EditorContext.EMPTY, List.of());
+        JSONObject docGeneral = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        check(Polish.DOC_INSTRUCTION_GENERAL.equals(docGeneral.getString("INSTRUCTION")),
+                "General model did not get expanded document instruction");
+
+        Polish.generate(specializedAuto, prompt, "本次修复两个问题", "md.obsidian",
+                Polish.applicationCategory("md.obsidian"), EditorContext.EMPTY, List.of());
+        JSONObject docSpecialized = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        check(Polish.DOC_INSTRUCTION_SPECIALIZED.equals(docSpecialized.getString("INSTRUCTION")),
+                "Specialized model did not get v12 document instruction");
+
+        Map<String, Object> manualNatural = new java.util.HashMap<>(deepseekAuto);
+        manualNatural.put("style", Polish.STYLE_NATURAL);
+        Polish.generate(manualNatural, prompt, "其实今天先这样吧", "com.tencent.mm",
+                Polish.applicationCategory("com.tencent.mm"), EditorContext.EMPTY, List.of());
+        JSONObject overrideNatural = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        check("".equals(overrideNatural.getString("INSTRUCTION")), "Manual natural style failed to override messaging category");
+
+        Map<String, Object> manualIm = new java.util.HashMap<>(deepseekAuto);
+        manualIm.put("style", Polish.STYLE_MESSAGE);
+        Polish.generate(manualIm, prompt, "帮我看看这个报错", "com.openai.chatgpt",
+                Polish.applicationCategory("com.openai.chatgpt"), EditorContext.EMPTY, List.of());
+        JSONObject overrideIm = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        JSONArray overrideImCategories = overrideIm.getJSONObject("AUDIO_CONTEXT").getJSONObject("application").getJSONArray("categories");
+        check(overrideImCategories.length() == 1 && "ai_tools".equals(overrideImCategories.getString(0)),
+                "ai_tools category lost on manual IM override");
+        check(Polish.IM_INSTRUCTION_GENERAL.equals(overrideIm.getString("INSTRUCTION")),
+                "Manual IM override failed on ai_tools");
     }
 
     private static Map<String, ?> config(String endpoint) {
