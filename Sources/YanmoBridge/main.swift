@@ -304,31 +304,26 @@ final class Bridge {
                     onSegment = { [weak self] wav, index, tailPreviewPcm16 in
                         let encoded = wav.base64EncodedString()
                         let encodedTailPcm = tailPreviewPcm16.flatMap { $0.isEmpty ? nil : $0.base64EncodedString() }
-                        DispatchQueue.main.async {
-                            MainActor.assumeIsolated {
-                                self?.emitAudioSegment(
-                                    taskId: taskId,
-                                    generation: generation,
-                                    index: index,
-                                    audioBase64: encoded,
-                                    tailPreviewPcm16Base64: encodedTailPcm
-                                )
-                            }
+                        var payload: [String: Any] = [
+                            "event": "audioSegment",
+                            "taskId": taskId,
+                            "index": index,
+                            "audioBase64": encoded,
+                        ]
+                        if let encodedTailPcm {
+                            payload["tailPreviewPcm16Base64"] = encodedTailPcm
                         }
+                        self?.send(payload)
                     }
                     if args["livePreview"] as? Bool == true {
                         onPreviewChunk = { [weak self] pcm16Data, segmentIndex in
                             let encoded = pcm16Data.base64EncodedString()
-                            DispatchQueue.main.async {
-                                MainActor.assumeIsolated {
-                                    self?.emitAudioPreviewChunk(
-                                        taskId: taskId,
-                                        generation: generation,
-                                        segmentIndex: segmentIndex,
-                                        pcm16Base64: encoded
-                                    )
-                                }
-                            }
+                            self?.send([
+                                "event": "audioPreviewChunk",
+                                "taskId": taskId,
+                                "segmentIndex": segmentIndex,
+                                "pcm16Base64": encoded,
+                            ])
                         }
                     }
                 }
@@ -398,31 +393,6 @@ final class Bridge {
             }
             send(["id": id, "ok": true, "result": result])
         } catch { send(["id": id, "ok": false, "error": error.localizedDescription]) }
-    }
-
-    private func emitAudioSegment(
-        taskId: String,
-        generation: UUID,
-        index: Int,
-        audioBase64: String,
-        tailPreviewPcm16Base64: String?
-    ) {
-        guard recordingGeneration == generation, recordingID == taskId else { return }
-        var payload: [String: Any] = [
-            "event": "audioSegment",
-            "taskId": taskId,
-            "index": index,
-            "audioBase64": audioBase64,
-        ]
-        if let tailPreviewPcm16Base64 {
-            payload["tailPreviewPcm16Base64"] = tailPreviewPcm16Base64
-        }
-        send(payload)
-    }
-
-    private func emitAudioPreviewChunk(taskId: String, generation: UUID, segmentIndex: Int, pcm16Base64: String) {
-        guard recordingGeneration == generation, recordingID == taskId else { return }
-        send(["event": "audioPreviewChunk", "taskId": taskId, "segmentIndex": segmentIndex, "pcm16Base64": pcm16Base64])
     }
 
     func shutdown() {

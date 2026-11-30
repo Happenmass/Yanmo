@@ -15,6 +15,7 @@ interface Task {
   started: number; manuscriptID: string; original: string; asrResults: ASRResult[]; audio?: TaskAudio; abort: AbortController;
   audioOpus?: Buffer; audioWarning?: string; userText?: string; manual?: boolean; writeToFocus?: boolean;
   recordingEndedAtMs?: number; screenshotImage?: Buffer;
+  recordingFinished?: boolean;
   segmentChain?: Promise<void>;
   emittedSegments?: number;
   committedStreamText?: string;
@@ -84,7 +85,7 @@ export class Controller extends EventEmitter {
     });
     native.on('audioSegment', ({ taskId, audioBase64, tailPreviewPcm16Base64 }: { taskId: string; audioBase64?: string; tailPreviewPcm16Base64?: string }) => {
       const task = this.task;
-      if (!task || task.id !== taskId || this.state.stage !== 'recording' || !audioBase64) return;
+      if (!task || task.id !== taskId || task.recordingFinished || task.abort.signal.aborted || !audioBase64) return;
       if (!this.inference.transcribeSegment && !this.inference.finishAsrStream) return;
       task.emittedSegments = (task.emittedSegments ?? 0) + 1;
       task.previewSegmentIndex = (task.previewSegmentIndex ?? 0) + 1;
@@ -181,18 +182,20 @@ export class Controller extends EventEmitter {
     });
     native.on('audioPreviewChunk', ({ taskId, segmentIndex, pcm16Base64 }: { taskId?: string; segmentIndex?: number; pcm16Base64?: string }) => {
       const task = this.task;
-      if (!task || task.id !== taskId || this.state.stage !== 'recording' || !task.previewEnabled || task.previewFinishing || !pcm16Base64) return;
+      if (!task || task.id !== taskId || task.recordingFinished || task.abort.signal.aborted || !task.previewEnabled || !pcm16Base64) return;
       if ((segmentIndex ?? 0) !== (task.previewSegmentIndex ?? 0)) return;
       const chunk = Buffer.from(pcm16Base64, 'base64');
       if (!chunk.length) return;
       task.previewPendingChunks ??= [];
       task.previewPendingBytes = (task.previewPendingBytes ?? 0) + chunk.length;
       task.previewPendingChunks.push(chunk);
-      while ((task.previewPendingBytes ?? 0) > 256_000 && task.previewPendingChunks.length > 1) {
-        const dropped = task.previewPendingChunks.shift()!;
-        task.previewPendingBytes = (task.previewPendingBytes ?? 0) - dropped.length;
+      if (!task.previewFinishing) {
+        while ((task.previewPendingBytes ?? 0) > 256_000 && task.previewPendingChunks.length > 1) {
+          const dropped = task.previewPendingChunks.shift()!;
+          task.previewPendingBytes = (task.previewPendingBytes ?? 0) - dropped.length;
+        }
+        if (this.state.stage === 'recording') void this.drainPreviewChunks(task);
       }
-      void this.drainPreviewChunks(task);
     });
     native.on('shortcutCaptured', ({ shortcut }: { shortcut?: Shortcut }) => {
       if (!shortcut) void this.endCapture();
@@ -422,9 +425,12 @@ export class Controller extends EventEmitter {
           && (task.previewPendingChunks?.length ?? 0) > 0
         ) {
           const sessionId = await task.previewReady;
-          if (!sessionId || !this.valid(task) || this.state.stage !== 'recording' || !task.previewEnabled || task.previewFinishing) {
+          if (!sessionId || !this.valid(task) || !task.previewEnabled) {
             task.previewPendingChunks = [];
             task.previewPendingBytes = 0;
+            break;
+          }
+          if (task.previewFinishing || this.state.stage !== 'recording') {
             break;
           }
           if ((task.previewPendingChunks?.length ?? 0) === 0) break;
@@ -606,6 +612,7 @@ export class Controller extends EventEmitter {
       }
       await recording;
       if (!this.valid(task)) return;
+      task.recordingFinished = true;
       await task.segmentChain;
       if (!this.valid(task)) return;
       let streamTailFinalized = false;
@@ -924,6 +931,7 @@ export class Controller extends EventEmitter {
     clearTimeout(this.dismiss);
     const task = this.task;
     if (!task) { this.state.stage = 'idle'; this.state.liveTranscript = ''; this.state.liveProvisional = ''; this.state.overlayVisible = false; this.changed(); return; }
+    task.recordingFinished = true;
     this.stopPreviewStream(task);
     this.task = undefined; task.abort.abort(); clearInterval(this.clock); this.state.level = 0; this.state.stage = 'idle'; this.state.liveTranscript = ''; this.state.liveProvisional = ''; this.state.overlayVisible = false;
     if (task.action === 'selectionTranslation') { this.state.translation.loading = false; this.state.translation.error = '已取消翻译。'; }

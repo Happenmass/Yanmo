@@ -130,6 +130,7 @@ public final class AudioRecorder: @unchecked Sendable {
 
     @MainActor public func cancel() {
         generation = UUID()
+        session?.capture.cancel()
         session?.stop()
         session = nil
     }
@@ -187,7 +188,7 @@ final class WAVCapture: @unchecked Sendable {
     private let vad: AdaptiveVad
     private let onSegment: (@Sendable (Data, Int, Data?) -> Void)?
     private let onPreviewChunk: (@Sendable (Data, Int) -> Void)?
-    private let previewQueue = DispatchQueue(label: "yanmo.audio.preview", qos: .utility)
+    private let emitQueue = DispatchQueue(label: "yanmo.audio.emit", qos: .userInitiated)
     private static let previewPreRollMaxSamples = 5760
     private static let previewChunkSamples = 5120
     private var previewResampler: LinearResampler16k
@@ -204,6 +205,7 @@ final class WAVCapture: @unchecked Sendable {
     private var frames = 0
     private var failure: EngineError?
     private var closed = false
+    private var cancelled = false
     private var power = 0.0
 
     init(
@@ -233,9 +235,13 @@ final class WAVCapture: @unchecked Sendable {
 
     var level: Double { lock.withLock { power } }
 
+    private enum CaptureEvent {
+        case segment(Data, Int, Data?)
+        case previewChunk(Data, Int)
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
-        var pendingSegments: [(Data, Int, Data?)] = []
-        var pendingPreviewChunks: [(Data, Int)] = []
+        var pendingEvents: [CaptureEvent] = []
         lock.withLock {
             guard failure == nil, !closed, frames < framesLimit, buffer.frameLength > 0 else { return }
             guard Int(buffer.format.channelCount) == channels, buffer.format.sampleRate.rounded() == Double(sampleRate),
@@ -295,7 +301,7 @@ final class WAVCapture: @unchecked Sendable {
                             if onSegment != nil, let segWav = sliceWAV(startFrame: seg.startFrame, endFrame: seg.endFrame) {
                                 let idx = segmentIndex
                                 segmentIndex += 1
-                                pendingSegments.append((segWav, idx, segTailPcm))
+                                pendingEvents.append(.segment(segWav, idx, segTailPcm))
                             } else if onSegment == nil {
                                 segmentIndex += 1
                             }
@@ -320,7 +326,7 @@ final class WAVCapture: @unchecked Sendable {
                     while previewPending.count >= Self.previewChunkSamples {
                         let slice = previewPending.prefix(Self.previewChunkSamples)
                         previewPending.removeFirst(Self.previewChunkSamples)
-                        pendingPreviewChunks.append((Self.encodePCM16LE(slice), segmentIndex))
+                        pendingEvents.append(.previewChunk(Self.encodePCM16LE(slice), segmentIndex))
                     }
                 } else {
                     previewWasSpeaking = false
@@ -331,16 +337,19 @@ final class WAVCapture: @unchecked Sendable {
                 }
             }
         }
-        if let onSegment, !pendingSegments.isEmpty {
-            for (wav, idx, tailPcm) in pendingSegments {
-                onSegment(wav, idx, tailPcm)
-            }
-        }
-        if let onPreviewChunk, !pendingPreviewChunks.isEmpty {
-            let chunks = pendingPreviewChunks
-            previewQueue.async {
-                for (pcm, idx) in chunks {
-                    onPreviewChunk(pcm, idx)
+        if !pendingEvents.isEmpty {
+            let onSegment = self.onSegment
+            let onPreviewChunk = self.onPreviewChunk
+            emitQueue.async {
+                for event in pendingEvents {
+                    let isCancelled = self.lock.withLock { self.cancelled }
+                    if isCancelled { return }
+                    switch event {
+                    case .segment(let wav, let idx, let tailPcm):
+                        onSegment?(wav, idx, tailPcm)
+                    case .previewChunk(let pcm, let idx):
+                        onPreviewChunk?(pcm, idx)
+                    }
                 }
             }
         }
@@ -367,10 +376,24 @@ final class WAVCapture: @unchecked Sendable {
         }
     }
 
+    func cancel() {
+        lock.withLock {
+            closed = true
+            cancelled = true
+            power = 0
+            previewPending.removeAll(keepingCapacity: true)
+            previewPreRoll.removeAll(keepingCapacity: true)
+            previewWasSpeaking = false
+        }
+    }
+
     func finish() throws -> RecordedWAV {
-        try lock.withLock {
+        let recorded: RecordedWAV = try lock.withLock {
             guard !closed else { throw EngineError(message: "录音已经结束。") }
             closed = true
+            if onPreviewChunk != nil && !previewPending.isEmpty && !previewPreRoll.isEmpty {
+                previewPending.insert(contentsOf: previewPreRoll, at: 0)
+            }
             let tailPreviewPcm16: Data? = (onPreviewChunk != nil && !previewPending.isEmpty)
                 ? Self.encodePCM16LE(previewPending[...])
                 : nil
@@ -395,6 +418,8 @@ final class WAVCapture: @unchecked Sendable {
                 tailPreviewPcm16: tailPreviewPcm16
             )
         }
+        emitQueue.sync {}
+        return recorded
     }
 
     private func sliceWAV(startFrame: Int, endFrame: Int) -> Data? {
