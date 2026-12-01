@@ -1,4 +1,5 @@
 import polishStyles from '../engine/polish-styles.json';
+import type { DesktopAPI } from './ipc-contract';
 
 export type Action = 'dictation' | 'voiceTranslation' | 'selectionTranslation';
 export type Language = 'en' | 'zh-Hans' | 'ja' | 'de';
@@ -124,7 +125,7 @@ export interface AppState {
   sync?: SyncStateSummary;
   native: NativeStatus;
   translation: Translation; captureAction: Action | null; shortcutNotice: string; launchAtLogin: boolean;
-  onlineKeys: Record<Capability, boolean>; runtime: RuntimeState; platform: 'mac' | 'windows';
+  onlineKeys: Record<Capability, boolean>; runtime: RuntimeState;
 }
 export type TaskEvent = { event: 'stage' | 'transcript' | 'audio' | 'result' | 'error' | 'cancelled'; task_id: string; stage?: Stage; text?: string; original?: string; processed?: boolean; message?: string; asr_results?: ASRResult[]; audio_data?: string; audio_warning?: string };
 export const LANGUAGES: Record<Language, string> = { en: '英语', 'zh-Hans': '简体中文', ja: '日语', de: '德语' };
@@ -269,11 +270,14 @@ export function migrateSettings(legacy: Record<string, unknown>): Settings {
   validateSettings(settings);
   return settings;
 }
-export interface DesktopAPI {
-  state(): Promise<AppState>;
-  dailyUsage(day: string): Promise<DailyUsage>;
-  manuscriptAttachments(id: string): Promise<ManuscriptAttachments>;
-  invoke(action: string, args?: unknown): Promise<unknown>;
-  subscribe(listener: (state: AppState) => void): () => void;
-}
+export type {
+  ActionMap,
+  ActionName,
+  ActionResponse,
+  DesktopAPI,
+  LibrarySnapshot,
+  MainWindowState,
+  OverlayWindowState,
+  TranslationWindowState,
+} from './ipc-contract';
 declare global { interface Window { yanmo: DesktopAPI } }

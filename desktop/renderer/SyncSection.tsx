@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AcpmPairedDeviceDTO } from '../acpm';
-import type { AppState, SyncHubSummary } from '../shared';
+import type { MainWindowState, SyncHubSummary } from '../shared';
 import { encodeQrMatrix } from './qrcode';
 
 type ActionResult<T = unknown> = { ok: boolean; data?: T; error?: string };
@@ -84,7 +84,7 @@ function QrSvg({ text }: { text: string }) {
   );
 }
 
-export function SyncSection({ state }: { state: AppState }) {
+export function SyncSection({ state }: { state: MainWindowState }) {
   const sync = state.sync;
   const enabled = Boolean(sync?.enabled);
   const { settings } = state;

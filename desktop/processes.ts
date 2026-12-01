@@ -2,6 +2,9 @@ import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import type { BridgeCommandMap, BridgeCommandName } from './bridge-contract';
+
+export type { BridgeCommandMap, BridgeCommandName };
 
 export class NativeBridge extends EventEmitter {
   private child?: ChildProcessWithoutNullStreams;
@@ -33,7 +36,14 @@ export class NativeBridge extends EventEmitter {
     });
     return this.starting;
   }
-  async call<T = any>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  async call<K extends BridgeCommandName>(
+    command: K,
+    ...args: BridgeCommandMap[K]['args'] extends Record<string, never>
+      ? [args?: BridgeCommandMap[K]['args']]
+      : [args: BridgeCommandMap[K]['args']]
+  ): Promise<BridgeCommandMap[K]['result']>;
+  async call<T = any>(command: string, args?: Record<string, unknown>): Promise<T>;
+  async call(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
     await this.start();
     const id = randomUUID();
     return new Promise((resolve, reject) => {

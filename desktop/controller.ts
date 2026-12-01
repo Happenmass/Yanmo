@@ -84,7 +84,7 @@ export class Controller extends EventEmitter {
       native: { accessibility: false, eventTap: false, microphone: 0, devices: [] },
       translation: { source: '', result: '', language: store.settings.selectionTarget, loading: false, error: '' },
       captureAction: null, shortcutNotice: '', launchAtLogin: false, onlineKeys: { asr: false, text: false },
-      runtime: decideRuntime(store.settings.online), platform: 'mac',
+      runtime: decideRuntime(store.settings.online),
     };
     this.remoteRevision = store.remoteRevision;
     this.learner = new CorrectionLearner(
@@ -363,7 +363,7 @@ export class Controller extends EventEmitter {
     }
     this.learner.disarm();
     this.learner.clear();
-    if (this.state.platform === 'mac') void this.native.call('correction.stop').catch(() => {});
+    void this.native.call('correction.stop').catch(() => {});
     clearTimeout(this.dismiss);
     const task: Task = {
       id: randomUUID(),
@@ -709,7 +709,7 @@ export class Controller extends EventEmitter {
         this.state.stage = 'inserting';
         this.changed();
         try {
-          const observationId = task.action === 'dictation' && this.state.platform === 'mac' && this.state.runtime.capabilities.text !== 'unavailable' ? task.id : undefined;
+          const observationId = task.action === 'dictation' && this.state.runtime.capabilities.text !== 'unavailable' ? task.id : undefined;
           if (observationId) this.learner.arm(observationId, termGroup(task.destination.category));
           else this.learner.disarm();
           const transcript = task.original !== result.text && task.original.length <= 2000 ? task.original : undefined;

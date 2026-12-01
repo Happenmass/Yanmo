@@ -1,18 +1,60 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, DesktopAPI } from './shared';
+import type {
+  ActionName,
+  DesktopAPI,
+  LibrarySnapshot,
+  MainWindowState,
+  OverlayWindowState,
+  TranslationWindowState,
+} from './ipc-contract';
 
-let snapshot: AppState;
+let overlaySnapshot: OverlayWindowState | null = null;
+
 const api: DesktopAPI = {
-  state: async () => { snapshot = await ipcRenderer.invoke('yanmo:state'); return snapshot; },
+  state: () => ipcRenderer.invoke('yanmo:state'),
+  mainState: () => ipcRenderer.invoke('yanmo:mainState'),
+  library: () => ipcRenderer.invoke('yanmo:library'),
+  overlayState: () => ipcRenderer.invoke('yanmo:overlayState').then(value => {
+    if (value) overlaySnapshot = value as OverlayWindowState;
+    return value;
+  }),
+  translationState: () => ipcRenderer.invoke('yanmo:translationState'),
   dailyUsage: day => ipcRenderer.invoke('yanmo:dailyUsage', day),
   manuscriptAttachments: id => ipcRenderer.invoke('yanmo:manuscriptAttachments', id),
-  invoke: (action, args) => ipcRenderer.invoke('yanmo:action', action, args),
-  subscribe(listener) {
-    const handler = (_event: Electron.IpcRendererEvent, state: AppState) => { snapshot = state; listener(state); };
-    const meter = (_event: Electron.IpcRendererEvent, value: { level: number; seconds: number }) => { if (snapshot) { snapshot = { ...snapshot, ...value }; listener(snapshot); } };
-    ipcRenderer.on('yanmo:state', handler);
+  invoke: (action: ActionName | string, args?: unknown) => ipcRenderer.invoke('yanmo:action', action, args),
+  subscribeMain(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, value: MainWindowState) => listener(value);
+    ipcRenderer.on('yanmo:mainState', handler);
+    return () => { ipcRenderer.removeListener('yanmo:mainState', handler); };
+  },
+  subscribeLibrary(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, value: LibrarySnapshot) => listener(value);
+    ipcRenderer.on('yanmo:library', handler);
+    return () => { ipcRenderer.removeListener('yanmo:library', handler); };
+  },
+  subscribeOverlay(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, value: OverlayWindowState) => {
+      overlaySnapshot = value;
+      listener(value);
+    };
+    const meter = (_event: Electron.IpcRendererEvent, value: { level: number; seconds: number }) => {
+      if (overlaySnapshot) {
+        overlaySnapshot = { ...overlaySnapshot, ...value };
+        listener(overlaySnapshot);
+      }
+    };
+    ipcRenderer.on('yanmo:overlayState', handler);
     ipcRenderer.on('yanmo:meter', meter);
-    return () => { ipcRenderer.removeListener('yanmo:state', handler); ipcRenderer.removeListener('yanmo:meter', meter); };
+    return () => {
+      ipcRenderer.removeListener('yanmo:overlayState', handler);
+      ipcRenderer.removeListener('yanmo:meter', meter);
+    };
+  },
+  subscribeTranslation(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, value: TranslationWindowState) => listener(value);
+    ipcRenderer.on('yanmo:translationState', handler);
+    return () => { ipcRenderer.removeListener('yanmo:translationState', handler); };
   },
 };
+
 contextBridge.exposeInMainWorld('yanmo', api);

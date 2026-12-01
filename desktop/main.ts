@@ -1,19 +1,19 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Controller } from './controller';
 import { NativeBridge } from './processes';
 import { InferenceService } from './inference';
+import { toMainWindowState, toOverlayWindowState, toTranslationWindowState } from './ipc-contract';
+import { createIpcRouter } from './ipc-router';
 import { LibraryStore } from './store';
 import { SyncEngine } from './sync-engine';
 import { FileKnownHubStore, SyncPairingService, type SyncSecretsRecord, type SyncSecretStore } from './sync-pairing';
-import type { SyncPlatform } from './sync-crypto';
 import { findUpdate, installOnExit, stageUpdate, UpdateError } from './updates';
-import { AcpmSettings, ACTIONS, Action, AppState, busy, Capability, CAPABILITIES, checkAcpmURL, cocoaNow, defaultSettings, Page, Settings } from './shared';
+import { AcpmSettings, AppState, busy, Capability, CAPABILITIES, checkAcpmURL, defaultSettings, Settings } from './shared';
 
 let mainWindow: BrowserWindow;
 let overlay: BrowserWindow;
@@ -72,6 +72,9 @@ async function createWindows() {
     }
   });
   translation.on('close', event => { if (!quitting) { event.preventDefault(); translation.hide(); void controller?.closeTranslation(); } });
+  mainWindow.webContents.on('did-finish-load', () => { pushedLibraryVersion = -1; lastMainJson = ''; });
+  overlay.webContents.on('did-finish-load', () => { lastOverlayJson = ''; });
+  translation.webContents.on('did-finish-load', () => { lastTranslationJson = ''; });
   await Promise.all([mainWindow.loadFile(index), overlay.loadFile(index, { query: { view: 'overlay' } }), translation.loadFile(index, { query: { view: 'translation' } })]);
   reveal();
 }
@@ -92,7 +95,7 @@ function showOverlay() {
   }
 }
 function refreshScreenRecordingAccess() {
-  if (process.platform !== 'darwin' || !controller || quitting) return;
+  if (!controller || quitting) return;
   const granted = systemPreferences.getMediaAccessStatus('screen') === 'granted';
   if (controller.state.screenRecording !== granted) {
     controller.state.screenRecording = granted;
@@ -101,12 +104,11 @@ function refreshScreenRecordingAccess() {
 }
 async function captureRecordingScreenshot(): Promise<Buffer | undefined> {
   refreshScreenRecordingAccess();
-  if (process.platform === 'darwin' && !controller.state.screenRecording) return;
+  if (!controller.state.screenRecording) return;
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const { width, height } = display.size;
   const scale = Math.min(display.scaleFactor, 1920 / Math.max(width, height));
-  const alignment = process.platform === 'darwin' ? 2 : 1;
-  const fit = (length: number) => Math.max(alignment, Math.round(length * scale / alignment) * alignment);
+  const fit = (length: number) => Math.max(2, Math.round(length * scale / 2) * 2);
   const thumbnailSize = { width: fit(width), height: fit(height) };
   const timeout = new AbortController();
   try {
@@ -118,15 +120,13 @@ async function captureRecordingScreenshot(): Promise<Buffer | undefined> {
       ?? (sources?.length === 1 && !sources[0].display_id && screen.getAllDisplays().length === 1 ? sources[0] : undefined);
     if (!source || source.thumbnail.isEmpty()) return;
     const thumbnail = source.thumbnail;
-    if (process.platform === 'darwin') {
-      try {
-        const result = await Promise.race([
-          controller.native.call<{ avif?: string }>('screenshot.encode', { png: thumbnail.toPNG().toString('base64') }),
-          wait(3000, undefined, { signal: timeout.signal }),
-        ]);
-        if (result?.avif) return Buffer.from(result.avif, 'base64');
-      } catch { /* Older macOS versions may not offer an AVIF encoder. */ }
-    }
+    try {
+      const result = await Promise.race([
+        controller.native.call<{ avif?: string }>('screenshot.encode', { png: thumbnail.toPNG().toString('base64') }),
+        wait(3000, undefined, { signal: timeout.signal }),
+      ]);
+      if (result?.avif) return Buffer.from(result.avif, 'base64');
+    } catch { /* Older macOS versions may not offer an AVIF encoder. */ }
     return thumbnail.toJPEG(54);
   } finally { timeout.abort(); }
 }
@@ -135,10 +135,42 @@ function hideOverlay() {
   if (overlayHide || !overlay.isVisible()) return;
   overlayHide = setTimeout(() => { overlayHide = undefined; if (!overlay.isDestroyed()) overlay.hide(); }, 170);
 }
+let lastMainJson = '';
+let pushedLibraryVersion = -1;
+let lastOverlayJson = '';
+let lastTranslationJson = '';
 function broadcast(state: AppState) {
-  if (quitting) return;
-  for (const window of [mainWindow, overlay, translation]) if (window && !window.isDestroyed()) window.webContents.send('yanmo:state', state);
-  if (overlay && !overlay.isDestroyed()) { if (state.learnedTerms?.length || (state.overlayVisible && state.stage !== 'idle')) showOverlay(); else hideOverlay(); }
+  if (quitting || !controller) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const libraryVersion = controller.store.libraryVersion;
+    const mainSlice = toMainWindowState(state, libraryVersion);
+    const mainJson = JSON.stringify(mainSlice);
+    if (mainJson !== lastMainJson) {
+      lastMainJson = mainJson;
+      mainWindow.webContents.send('yanmo:mainState', mainSlice);
+    }
+    if (libraryVersion !== pushedLibraryVersion) {
+      pushedLibraryVersion = libraryVersion;
+      mainWindow.webContents.send('yanmo:library', { version: libraryVersion, library: state.library });
+    }
+  }
+  if (overlay && !overlay.isDestroyed()) {
+    const overlaySlice = toOverlayWindowState(state);
+    const overlayJson = JSON.stringify(overlaySlice);
+    if (overlayJson !== lastOverlayJson) {
+      lastOverlayJson = overlayJson;
+      overlay.webContents.send('yanmo:overlayState', overlaySlice);
+    }
+    if (state.learnedTerms?.length || (state.overlayVisible && state.stage !== 'idle')) showOverlay(); else hideOverlay();
+  }
+  if (translation && !translation.isDestroyed()) {
+    const translationSlice = toTranslationWindowState(state);
+    const translationJson = JSON.stringify(translationSlice);
+    if (translationJson !== lastTranslationJson) {
+      lastTranslationJson = translationJson;
+      translation.webContents.send('yanmo:translationState', translationSlice);
+    }
+  }
   if (initialized) updateTray();
 }
 function updateTray() {
@@ -261,8 +293,6 @@ const safeStorageSyncSecretStore: SyncSecretStore = {
     renameSync(tmpPath, filePath);
   },
 };
-const syncPlatform = (): SyncPlatform => (process.platform === 'win32' ? 'windows' : 'macos');
-const syncDeviceName = () => hostname() || (process.platform === 'win32' ? '言墨 Windows' : '言墨 Mac');
 let lastDiscoveredHubIds: string[] = [];
 let lastSpoofedHubIds: string[] = [];
 let syncDebounceTimer: NodeJS.Timeout | undefined;
@@ -346,255 +376,61 @@ async function saveAcpm(value: any) {
   await controller.updateSettings({ acpm: nextAcpm });
   controller.notice(nextAcpm.mode === 'remote' ? '已保存远程 AcpmRuntime 连接配置。' : '已切换为本机 AcpmRuntime 自动发现。');
 }
-async function invoke(action: string, value: any, sender?: Electron.WebContents) {
-  if (!controller || quitting) throw new Error('请等待言墨启动或退出完成。');
-  if (action.startsWith('sync') && sender !== mainWindow?.webContents) {
-    throw new Error('同步设置操作仅限在主窗口中执行。');
-  }
-  const sanitizeDeviceName = (raw: unknown) => {
-    if (typeof raw !== 'string') return syncDeviceName();
-    const clean = raw.trim();
-    if (!clean) return syncDeviceName();
-    if (clean.length > 100) throw new Error('设备名称过长。');
-    return clean;
-  };
-  const sanitizeScopes = (raw: unknown): ('inference' | 'yanmo.sync')[] | undefined => {
-    if (raw === undefined) return undefined;
-    if (!Array.isArray(raw) || raw.length === 0 || raw.some(s => s !== 'inference' && s !== 'yanmo.sync')) {
-      throw new Error('设备权限配置无效。');
-    }
-    return [...new Set(raw)] as ('inference' | 'yanmo.sync')[];
-  };
-  const sanitizeAdvertiseAddrs = (raw: unknown): string[] | undefined => {
-    if (raw === undefined) return undefined;
-    if (!Array.isArray(raw) || raw.length > 16 || raw.some(a => typeof a !== 'string' || !a.trim() || a.length > 256)) {
-      throw new Error('广播地址列表无效。');
-    }
-    return raw.map(a => a.trim());
-  };
-  const confirmReplaceSpaceIfEnabled = async (): Promise<boolean> => {
-    if (!syncPairing.getStatus().enabled) return false;
-    const choice = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      message: '当前已加入个人同步空间。若目标空间不同，将继续并重置本机同步进度；是否继续？',
-      buttons: ['取消', '确认切换'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (choice.response !== 1) throw new Error('已取消切换同步空间。');
-    return true;
-  };
-  switch (action) {
-    case 'page': controller.setPage(value as Page); break;
-    case 'clearNotice': controller.notice(''); break;
-    case 'record': if (Object.hasOwn(ACTIONS, value)) await controller.perform(value as Action); break;
-    case 'finish': await controller.finishRecording(); break;
-    case 'cancel': await controller.cancel(); break;
-    case 'import': await importAudio(); break;
-    case 'check': await controller.checkModels(); break;
-    case 'checkUpdates': await checkUpdates(); break;
-    case 'acpmSave': await saveAcpm(value); break;
-    case 'acpmTokenClear': {
-      const keys = readStoredKeys();
-      delete keys.acpm;
-      writeStoredKeys(keys);
-      controller.setAcpmToken('');
-      if (controller.state.settings.acpm.mode === 'remote') await controller.checkModels();
-      controller.notice('已删除 AcpmRuntime Token。');
-      break;
-    }
-    case 'permissions':
-    case 'screenRecordingGuide': {
-      if (action === 'screenRecordingGuide' && !canRequestScreenRecording()) break;
-      // The guide panel flies from the clicked button; renderer rects are relative to the window content.
-      const bounds = mainWindow.getContentBounds();
-      const source = value && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(value[key])) ? { x: bounds.x + value.x, y: bounds.y + value.y, width: value.width, height: value.height } : undefined;
-      const guide = { app: appBundle(), source };
-      if (action === 'permissions') await controller.permissions(true, guide);
-      else await controller.native.call('screenRecording.guide', guide);
-      break;
-    }
-    case 'settings': {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('设置值无效。');
-      if ('retention' in value && value.retention && controller.state.library.manuscripts.some(item => item.date < cocoaNow() - value.retention * 86400)) {
-        const choice = await dialog.showMessageBox(mainWindow, { type: 'warning', message: '超期文稿及其录音和截屏将从本机永久删除。', buttons: ['取消', '更改并删除超期文稿'], defaultId: 0, cancelId: 0 });
-        if (choice.response !== 1) return;
-      }
-      await controller.updateSettings(value);
-      if ('keepHistory' in value || 'saveRecordingScreenshot' in value) refreshScreenRecordingAccess();
-      break;
-    }
-    case 'screenRecordingRequest': {
-      if (!canRequestScreenRecording()) break;
-      refreshScreenRecordingAccess();
-      if (controller.state.screenRecording) break;
-      await controller.native.call('screenRecording.request');
-      refreshScreenRecordingAccess();
-      break;
-    }
-    case 'capture': await controller.beginCapture(value); break;
-    case 'captureEnd': await controller.endCapture(); break;
-    case 'captureSave': await controller.saveCaptured(value); break;
-    case 'shortcutRemove': if (value && Object.hasOwn(ACTIONS, value.action) && typeof value.id === 'string') await controller.removeShortcut(value.action, value.id); break;
-    case 'shortcutReset': if (Object.hasOwn(ACTIONS, value)) await controller.resetShortcut(value as Action); break;
-    case 'select': if (typeof value === 'string') controller.select(value); break;
-    case 'draft': if (value && typeof value.text === 'string') controller.updateDraft(value.id, value.text); break;
-    case 'deleteManuscript': {
-      if (typeof value !== 'string' || busy(controller.state.stage)) return;
-      const choice = await dialog.showMessageBox(mainWindow, { type: 'warning', message: '删除这份文稿及其录音和截屏？此操作无法撤销。', buttons: ['取消', '删除文稿'], defaultId: 0, cancelId: 0 });
-      if (choice.response === 1) controller.deleteManuscript(value); break;
-    }
-    case 'termSave':
-      if (value && typeof value.term === 'string' && (value.id === undefined || typeof value.id === 'string') && (value.group === undefined || typeof value.group === 'string')) {
-        controller.saveTerm({ id: value.id, term: value.term, group: value.group });
-      } else {
-        throw new Error('词条格式无效。');
-      }
-      break;
-    case 'undoLearnedTerms': controller.undoLearnedTerms(); break;
-    case 'termRemove': if (typeof value === 'string') controller.removeTerm(value); break;
-    case 'polish': await controller.polishDraft(); break;
-    case 'copyDraft': clipboard.writeText(controller.state.draft); controller.notice('正文已复制。'); break;
-    case 'copyText': if (typeof value === 'string') clipboard.writeText(value); break;
-    case 'export': {
-      const result = await dialog.showSaveDialog(mainWindow, { title: '导出文稿', defaultPath: '言墨文稿.txt', filters: [{ name: '纯文本', extensions: ['txt'] }] });
-      if (!result.canceled && result.filePath) { await writeFile(result.filePath, controller.state.draft, { encoding: 'utf8', mode: 0o600 }); controller.notice('文稿已导出。'); } break;
-    }
-    case 'translationRetry': await controller.retryTranslation(value); break;
-    case 'translationClose': translation.hide(); await controller.closeTranslation(); break;
-    case 'revealDraft': controller.setPage('manuscripts'); reveal(); break;
-    case 'online': await saveOnline(value); break;
-    case 'onlineKeyClear': {
-      if (!Object.hasOwn(CAPABILITIES, value)) throw new Error('在线模型配置无效。');
-      const keys = readStoredKeys(); delete keys[value as Capability]; writeStoredKeys(keys); controller.setOnlineKeys(onlineKeysFrom(keys)); controller.notice('已删除' + CAPABILITIES[value as Capability] + '的 API Key。'); break;
-    }
-    case 'login': app.setLoginItemSettings({ openAtLogin: value === true }); controller.state.launchAtLogin = app.getLoginItemSettings().openAtLogin; controller.changed(); break;
-    case 'syncStatus': {
-      refreshSyncState();
-      return controller.state.sync;
-    }
-    case 'syncEnableLocal': {
-      const status = await syncPairing.enableOnLocalHub(sanitizeDeviceName(value?.deviceName), syncPlatform());
-      syncEngine.ensureConfigured();
-      refreshSyncState();
-      return controller.state.sync ?? status;
-    }
-    case 'syncCreateInvite': {
-      const scopes = sanitizeScopes(value?.scopes);
-      const advertiseAddrs = sanitizeAdvertiseAddrs(value?.advertiseAddrs);
-      const hubId = typeof value?.hubId === 'string' && value.hubId.trim() ? value.hubId.trim() : undefined;
-      return await syncPairing.createInvitePairing({ scopes, hubId, advertiseAddrs });
-    }
-    case 'syncRedeemInvite': {
-      if (typeof value?.qr !== 'string' || !value.qr.trim()) throw new Error('请提供邀请配对二维码内容。');
-      const allowReplaceSpace = await confirmReplaceSpaceIfEnabled();
-      const status = await syncPairing.redeemInvitePairing(value.qr, sanitizeDeviceName(value?.deviceName), syncPlatform(), { allowReplaceSpace });
-      syncEngine.ensureConfigured();
-      refreshSyncState();
-      return controller.state.sync ?? status;
-    }
-    case 'syncCreateJoinWait': {
-      const advertiseAddrs = sanitizeAdvertiseAddrs(value?.advertiseAddrs);
-      return await syncPairing.createJoinWaitPairing({ advertiseAddrs });
-    }
-    case 'syncCompleteJoinWait': {
-      if (typeof value?.sessionId !== 'string' || !value.sessionId.trim()) throw new Error('缺少配对会话 ID。');
-      const allowReplaceSpace = await confirmReplaceSpaceIfEnabled();
-      const status = await syncPairing.completeJoinWaitOnNewDevice(value.sessionId.trim(), sanitizeDeviceName(value?.deviceName), syncPlatform(), { allowReplaceSpace });
-      syncEngine.ensureConfigured();
-      refreshSyncState();
-      return controller.state.sync ?? status;
-    }
-    case 'syncExportRecoveryCode': {
-      const choice = await dialog.showMessageBox(mainWindow, {
-        type: 'warning',
-        message: '恢复码可完全访问并解密您的个人同步空间，请妥善保管并勿发送给他人。确认查看恢复码？',
-        buttons: ['取消', '显示恢复码'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (choice.response !== 1) throw new Error('已取消导出恢复码。');
-      return { recoveryCode: syncPairing.exportRecoveryCode() };
-    }
-    case 'syncRestoreRecoveryCode': {
-      if (typeof value?.code !== 'string' || !value.code.trim()) throw new Error('请输入恢复码。');
-      const allowReplaceSpace = await confirmReplaceSpaceIfEnabled();
-      const status = await syncPairing.restoreFromRecoveryCode(value.code, sanitizeDeviceName(value?.deviceName), syncPlatform(), {
-        registerLocal: value?.registerLocal !== false,
-        allowReplaceSpace,
-      });
-      syncEngine.ensureConfigured();
-      refreshSyncState();
-      return controller.state.sync ?? status;
-    }
-    case 'syncDiscoverHubs': {
-      const rawTimeout = typeof value?.timeoutMs === 'number' && Number.isFinite(value.timeoutMs)
-        ? Math.min(15_000, Math.max(500, Math.floor(value.timeoutMs)))
-        : undefined;
-      const result = await syncPairing.discoverKnownHubs(rawTimeout);
-      lastDiscoveredHubIds = result.matched.map(m => m.hubInstanceId);
-      lastSpoofedHubIds = [...result.spoofedHubIds];
-      refreshSyncState();
-      return result;
-    }
-    case 'syncNow': {
-      const uploadBlobs = typeof value?.uploadBlobs === 'boolean'
-        ? value.uploadBlobs
-        : controller.state.settings.syncAutoCacheBlobs;
-      const result = typeof value?.hubId === 'string' && value.hubId.trim()
-        ? await syncEngine.syncWithHub(value.hubId.trim(), undefined, { uploadBlobs })
-        : await syncEngine.syncAllKnownHubs(undefined, { uploadBlobs });
-      refreshSyncState();
-      return result;
-    }
-    case 'syncUploadBlobs': {
-      if (typeof value?.manuscriptId !== 'string' || !value.manuscriptId.trim()) throw new Error('缺少文稿 ID。');
-      return await syncEngine.uploadManuscriptBlobs(value.manuscriptId.trim(), typeof value?.hubId === 'string' && value.hubId.trim() ? value.hubId.trim() : undefined);
-    }
-    case 'syncSetHubUrl': {
-      if (typeof value?.hubId !== 'string' || !value.hubId.trim()) throw new Error('缺少同步节点 ID。');
-      const url = typeof value?.manualRemoteUrl === 'string' ? value.manualRemoteUrl.trim() : '';
-      const status = syncPairing.setHubManualUrl(value.hubId.trim(), url);
-      refreshSyncState();
-      return controller.state.sync ?? status;
-    }
-    case 'syncDisable': {
-      const choice = await dialog.showMessageBox(mainWindow, {
-        type: 'warning',
-        message: '停用并清除本机同步配置？本机已保存的文稿与词库仍保留，但本机同步密钥和已配对节点状态将被移除。',
-        buttons: ['取消', '停用同步'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (choice.response !== 1) throw new Error('已取消停用同步。');
-      syncPairing.disableSync();
-      controller.store.resetSyncMetadata();
-      lastDiscoveredHubIds = [];
-      lastSpoofedHubIds = [];
-      refreshSyncState();
-      return controller.state.sync;
-    }
-    case 'syncListDevices':
-      return await syncPairing.listDevices(typeof value?.hubId === 'string' && value.hubId.trim() ? value.hubId.trim() : undefined);
-    case 'syncUpdateDevice': {
-      if (typeof value?.deviceId !== 'string' || !value.deviceId.trim()) throw new Error('缺少设备 ID。');
-      const patch: { device_name?: string; scopes?: ('inference' | 'yanmo.sync')[] } = {};
-      if (value?.deviceName !== undefined) {
-        if (typeof value.deviceName !== 'string' || !value.deviceName.trim() || value.deviceName.trim().length > 100) {
-          throw new Error('设备名称无效。');
-        }
-        patch.device_name = value.deviceName.trim();
-      }
-      if (value?.scopes !== undefined) patch.scopes = sanitizeScopes(value.scopes);
-      return await syncPairing.updateDevice(value.deviceId.trim(), patch, typeof value?.hubId === 'string' && value.hubId.trim() ? value.hubId.trim() : undefined);
-    }
-    case 'syncRevokeDevice':
-      if (typeof value?.deviceId !== 'string' || !value.deviceId.trim()) throw new Error('缺少设备 ID。');
-      return await syncPairing.revokeDevice(value.deviceId.trim(), typeof value?.hubId === 'string' && value.hubId.trim() ? value.hubId.trim() : undefined);
-    default: throw new Error('未知的言墨操作。');
-  }
-}
+const routeAction = createIpcRouter({
+  getController: () => controller,
+  isQuitting: () => quitting,
+  getMainWindow: () => mainWindow,
+  getTranslationWindow: () => translation,
+  getSyncPairing: () => syncPairing,
+  getSyncEngine: () => syncEngine,
+  appBundle,
+  reveal,
+  importAudio,
+  checkUpdates,
+  saveAcpm,
+  saveOnline,
+  clearAcpmToken: async () => {
+    const keys = readStoredKeys();
+    delete keys.acpm;
+    writeStoredKeys(keys);
+    controller.setAcpmToken('');
+    if (controller.state.settings.acpm.mode === 'remote') await controller.checkModels();
+    controller.notice('已删除 AcpmRuntime Token。');
+  },
+  clearOnlineKey: (capability: Capability) => {
+    const keys = readStoredKeys();
+    delete keys[capability];
+    writeStoredKeys(keys);
+    controller.setOnlineKeys(onlineKeysFrom(keys));
+    controller.notice('已删除' + CAPABILITIES[capability] + '的 API Key。');
+  },
+  refreshScreenRecordingAccess,
+  canRequestScreenRecording,
+  refreshSyncState,
+  setDiscoveredHubs: (matched, spoofed) => {
+    lastDiscoveredHubIds = matched;
+    lastSpoofedHubIds = spoofed;
+  },
+});
 ipcMain.handle('yanmo:state', event => { authorize(event.sender.id, event.senderFrame?.url); return controller?.state ?? null; });
+ipcMain.handle('yanmo:mainState', event => {
+  authorize(event.sender.id, event.senderFrame?.url);
+  return controller ? toMainWindowState(controller.state, controller.store.libraryVersion) : null;
+});
+ipcMain.handle('yanmo:library', event => {
+  authorize(event.sender.id, event.senderFrame?.url);
+  if (!controller) return null;
+  pushedLibraryVersion = controller.store.libraryVersion;
+  return { version: pushedLibraryVersion, library: controller.state.library };
+});
+ipcMain.handle('yanmo:overlayState', event => {
+  authorize(event.sender.id, event.senderFrame?.url);
+  return controller ? toOverlayWindowState(controller.state) : null;
+});
+ipcMain.handle('yanmo:translationState', event => {
+  authorize(event.sender.id, event.senderFrame?.url);
+  return controller ? toTranslationWindowState(controller.state) : null;
+});
 ipcMain.handle('yanmo:manuscriptAttachments', async (event, id: unknown) => {
   if (event.sender !== mainWindow.webContents || event.senderFrame?.url !== indexURL || typeof id !== 'string') {
     throw new Error('无效的文稿附件请求。');
@@ -606,7 +442,7 @@ ipcMain.handle('yanmo:manuscriptAttachments', async (event, id: unknown) => {
       attachments = await syncEngine.ensureManuscriptAttachments(id);
     } catch { /* On-demand sync remains best-effort; local attachments still return. */ }
   }
-  if (process.platform === 'darwin' && attachments.screenshot) {
+  if (attachments.screenshot) {
     const screenshot = Buffer.from(attachments.screenshot);
     if (screenshot.toString('ascii', 4, 12) === 'ftypavif') {
       try {
@@ -623,23 +459,21 @@ ipcMain.handle('yanmo:dailyUsage', async (event, day: unknown) => {
   authorize(event.sender.id, event.senderFrame?.url);
   if (event.sender !== mainWindow.webContents || typeof day !== 'string') throw new Error('无效的统计请求。');
   const usage = controller.store.dailyUsage(day);
-  if (process.platform === 'darwin') {
-    const missing = usage.apps.map(item => item.appKey).filter(key => !key.startsWith('name:') && !appIcons.has(key));
-    if (missing.length) {
-      const keys = missing.slice(0, 64);
-      try {
-        const icons = await controller.native.call<Record<string, string>>('appIcons', { appKeys: keys });
-        for (const key of keys) appIcons.set(key, Object.hasOwn(icons, key) ? 'data:image/png;base64,' + icons[key] : undefined);
-      } catch { /* The report remains available with generic app icons. */ }
-    }
-    for (const item of usage.apps) item.icon = appIcons.get(item.appKey);
+  const missing = usage.apps.map(item => item.appKey).filter(key => !key.startsWith('name:') && !appIcons.has(key));
+  if (missing.length) {
+    const keys = missing.slice(0, 64);
+    try {
+      const icons = await controller.native.call<Record<string, string>>('appIcons', { appKeys: keys });
+      for (const key of keys) appIcons.set(key, Object.hasOwn(icons, key) ? 'data:image/png;base64,' + icons[key] : undefined);
+    } catch { /* The report remains available with generic app icons. */ }
   }
+  for (const item of usage.apps) item.icon = appIcons.get(item.appKey);
   return usage;
 });
 ipcMain.handle('yanmo:action', async (event, action, value) => {
   authorize(event.sender.id, event.senderFrame?.url);
   try {
-    const data = await invoke(action, value, event.sender);
+    const data = await routeAction(action, value, event.sender);
     return data === undefined ? { ok: true } : { ok: true, data };
   }
   catch (error) { controller?.notice((error as Error).message); return { ok: false, error: (error as Error).message }; }
@@ -649,14 +483,13 @@ function authorize(senderID: number, url?: string) {
 }
 function canRequestScreenRecording() {
   const { keepHistory, saveRecordingScreenshot } = controller.state.settings;
-  return process.platform === 'darwin' && keepHistory && saveRecordingScreenshot;
+  return keepHistory && saveRecordingScreenshot;
 }
 
 app.whenReady().then(async () => {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') throw new Error('言墨目前只支持 Mac 与 Windows。');
-  const windows = process.platform === 'win32';
-  const bridgePath = app.isPackaged ? join(root, windows ? 'native/YanmoBridge.exe' : 'native/YanmoBridge') : join(root, '.build/release/YanmoBridge');
-  if (!existsSync(bridgePath)) throw new Error(windows ? 'Windows 系统桥接尚未接入，当前开发版先提供 Mac。' : '缺少系统桥接，请重新构建言墨。');
+  if (process.platform !== 'darwin') throw new Error('言墨桌面端目前仅支持 macOS。');
+  const bridgePath = app.isPackaged ? join(root, 'native/YanmoBridge') : join(root, '.build/release/YanmoBridge');
+  if (!existsSync(bridgePath)) throw new Error('缺少系统桥接，请重新构建言墨。');
   const native = new NativeBridge(bridgePath);
   await native.start();
   const defaults: Settings = defaultSettings();
@@ -681,11 +514,10 @@ app.whenReady().then(async () => {
     },
   });
   controller = new Controller(store, native, inference);
-  controller.state.platform = windows ? 'windows' : 'mac';
   controller.captureRecordingScreenshot = captureRecordingScreenshot;
   refreshScreenRecordingAccess();
   native.on('permissions', refreshScreenRecordingAccess);
-  if (app.isPackaged && !windows && process.arch === 'arm64') controller.state.update = { version: app.getVersion(), busy: false, message: '' };
+  if (app.isPackaged && process.arch === 'arm64') controller.state.update = { version: app.getVersion(), busy: false, message: '' };
   controller.ownSelection = async () => mainWindow?.isFocused() ? String(await mainWindow.webContents.executeJavaScript(
     `(() => { const field = document.activeElement; return field && 'selectionStart' in field && field.selectionEnd > field.selectionStart ? field.value.slice(field.selectionStart, field.selectionEnd) : String(getSelection() || ''); })()`)) : '';
   controller.state.launchAtLogin = app.getLoginItemSettings().openAtLogin;

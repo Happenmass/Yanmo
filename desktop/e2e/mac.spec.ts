@@ -115,8 +115,6 @@ test('截屏设置提供录屏权限请求和拖拽授权引导', async () => {
 test('词库类别切换、页内搜索及词条改组', async () => {
   await page.getByRole('button', { name: '词库', exact: true }).click();
   await page.getByRole('textbox', { name: '词语', exact: true }).fill('YanmoFixture');
-  await page.getByRole('textbox', { name: '备注', exact: true }).fill('合成测试词条');
-  await page.getByRole('textbox', { name: '常见误识别', exact: true }).fill('测试误识别');
   await page.getByRole('combobox', { name: '词条范围', exact: true }).selectOption('ai_tools');
   await page.getByRole('button', { name: '加入词库', exact: true }).click();
   await expect(page.locator('.term-card')).toHaveCount(1);
