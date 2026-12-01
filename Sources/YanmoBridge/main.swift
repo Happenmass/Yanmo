@@ -126,18 +126,6 @@ final class Bridge {
         }
     }
 
-    private func legacySettings() -> [String: Any] {
-        let defaults = UserDefaults(suiteName: "org.yanmo.desktop")!
-        var result: [String: Any] = [:]
-        for key in ["asr", "llm", "polish", "context", "history", "microphone", "showDock", "retention", "style", "voiceTarget", "selectionTarget"] {
-            if let value = defaults.object(forKey: key) { result[key] = value }
-        }
-        for key in ["shortcuts", "voiceTranslationShortcuts", "selectionTranslationShortcuts"] {
-            if let data = defaults.data(forKey: key), let value = try? JSONSerialization.jsonObject(with: data) { result[key] = value }
-        }
-        return result
-    }
-
     private func decode<T: Decodable>(_ value: Any, as type: T.Type) throws -> T {
         try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value))
     }
@@ -177,10 +165,7 @@ final class Bridge {
     }
 
     private nonisolated static func encodeFLAC(data: Data) throws -> Data {
-        let wavURL = FileManager.default.temporaryDirectory.appendingPathComponent("yanmo-archive-src-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: wavURL) }
-        try data.write(to: wavURL, options: .atomic)
-        return try encodeFLAC(from: wavURL)
+        try AudioArchiver.encodeFLAC(wavData: data)
     }
 
     private nonisolated static func transcodeScreenshot(_ encoded: String, to format: String) -> String? {
@@ -205,7 +190,6 @@ final class Bridge {
             var result: [String: Any] = [:]
             switch message["command"] as? String {
             case "status": result = status()
-            case "legacySettings": result = legacySettings()
             case "permissions":
                 if args["request"] as? Bool == true, !AXIsProcessTrusted() {
                     guidePermission(.accessibility, app: args["app"] as? String, source: args["source"] as? [String: Double])
@@ -341,14 +325,17 @@ final class Bridge {
             case "record.finish":
                 recordingGeneration = UUID()
                 meter?.invalidate(); meter = nil
+                let includeWav = (args["includeWav"] as? Bool) ?? true
+                let keepForArchive = (args["keepForArchive"] as? Bool) ?? true
                 let recording = try recorder.finishWAV()
-                lastRecording = (recordingID, recording.data)
-                let encoded = await Task.detached(priority: .userInitiated) { recording.data.base64EncodedString() }.value
+                lastRecording = (includeWav || keepForArchive) ? (recordingID, recording.data) : nil
                 var finishResult: [String: Any] = [
-                    "audioBase64": encoded,
                     "seconds": recording.seconds,
                     "emittedSegments": recording.emittedSegments,
                 ]
+                if includeWav {
+                    finishResult["audioBase64"] = await Task.detached(priority: .userInitiated) { recording.data.base64EncodedString() }.value
+                }
                 if let tail = recording.tailData, !tail.isEmpty {
                     finishResult["tailAudioBase64"] = await Task.detached(priority: .userInitiated) { tail.base64EncodedString() }.value
                 }
@@ -358,6 +345,20 @@ final class Bridge {
                 result = finishResult
             case "record.cancel":
                 recordingGeneration = UUID(); meter?.invalidate(); meter = nil; lastRecording = nil; recorder.cancel()
+            case "audio.fetch":
+                if let taskId = args["taskId"] as? String, !taskId.isEmpty, let stashed = lastRecording, stashed.taskId == taskId {
+                    let data = stashed.data
+                    let encoded = await Task.detached(priority: .userInitiated) { data.base64EncodedString() }.value
+                    result = ["audioBase64": encoded]
+                } else {
+                    throw EngineError(message: "没有可读取的录音数据。")
+                }
+            case "audio.release":
+                if let taskId = args["taskId"] as? String, !taskId.isEmpty {
+                    if lastRecording?.taskId == taskId { lastRecording = nil }
+                } else {
+                    lastRecording = nil
+                }
             case "audio.archive":
                 let flacData: Data
                 if let taskId = args["taskId"] as? String, !taskId.isEmpty, let stashed = lastRecording, stashed.taskId == taskId {

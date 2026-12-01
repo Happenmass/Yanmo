@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   AcpmClient,
+  AcpmDiscoveryCache,
   AcpmDiscoveryError,
   AcpmError,
   defaultAcpmDataDir,
@@ -247,6 +248,47 @@ test('AcpmClient 支持流式 ASR 预览 start/chunk/reset/finish/close 协议�
     assert.equal(seen[2].body.prompt, 'Context: 前文\nHotwords: 言墨');
     assert.equal(seen[3].body.pcm16_base64, 'BBB=');
     assert.equal(seen[3].body.close_after, true);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AcpmDiscoveryCache 在 runtime.json stat 未变时复用缓存对象，mtime 变化或 401 时刷新', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yanmo-acpm-cache-'));
+  const seenTokens: string[] = [];
+  let port = 0;
+  const server = createServer((req, res) => {
+    seenTokens.push(String(req.headers.authorization || ''));
+    if (req.headers.authorization !== 'Bearer tok-refreshed') {
+      // Simulate AcpmRuntime rotating runtime.json token just as 401 is issued.
+      writeDiscovery(dir, { http_base_url: `http://127.0.0.1:${port}`, token: 'tok-refreshed' });
+      res.statusCode = 401;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'expired' } }));
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ status: 'ok', models: [] }));
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    port = (server.address() as { port: number }).port;
+
+    writeDiscovery(dir, { http_base_url: `http://127.0.0.1:${port}`, token: 'tok-cached' });
+    const cache = new AcpmDiscoveryCache(60_000);
+    const first = cache.get(dir);
+    const second = cache.get(dir);
+    assert.strictEqual(first, second, 'stat 未变化时应直接命中内存缓存');
+    assert.equal(first.token, 'tok-cached');
+
+    const client = new AcpmClient({ mode: 'local', dataDir: dir, discoveryCache: cache, caller: 'cache-test' });
+    const result = await client.models();
+    assert.ok(Array.isArray(result));
+    assert.equal(cache.get(dir).token, 'tok-refreshed');
+    assert.notStrictEqual(cache.get(dir), first);
+    assert.deepEqual(seenTokens, ['Bearer tok-cached', 'Bearer tok-refreshed']);
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });

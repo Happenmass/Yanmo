@@ -471,14 +471,16 @@ final class WAVCapture: @unchecked Sendable {
 }
 
 public enum AudioArchiver {
-    /// Normalize any AVAudioFile-readable audio into 16 kHz mono 16-bit FLAC for persistent history.
-    public static func encodeFLAC(from inputURL: URL) throws -> Data {
-        let input = try AVAudioFile(forReading: inputURL)
-        guard input.length > 0 else {
+    private static func writeFLAC(
+        inputFormat: AVAudioFormat,
+        totalInputFrames: AVAudioFramePosition,
+        readChunk: (AVAudioFrameCount) throws -> AVAudioPCMBuffer?
+    ) throws -> Data {
+        guard totalInputFrames > 0 else {
             throw EngineError(message: "录音没有音频帧。")
         }
         guard let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: input.processingFormat, to: pcmFormat) else {
+              let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
             throw EngineError(message: "音频压缩初始化失败。")
         }
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("yanmo-archive-\(UUID().uuidString).flac")
@@ -496,8 +498,7 @@ public enum AudioArchiver {
             // Scope AVAudioFile so it deallocates and flushes the FLAC STREAMINFO header before reading.
             let output = try AVAudioFile(forWriting: outputURL, settings: flacSettings)
             let chunkFrames: AVAudioFrameCount = 32768
-            guard let readBuffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: chunkFrames),
-                  let convertBuffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: chunkFrames) else {
+            guard let convertBuffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: chunkFrames) else {
                 throw EngineError(message: "音频压缩缓冲区分配失败。")
             }
             var eof = false
@@ -506,34 +507,21 @@ public enum AudioArchiver {
                 var conversionError: NSError?
                 var readFailure: Error?
                 let status = converter.convert(to: convertBuffer, error: &conversionError) { requestedFrames, outStatus in
-                    if eof || input.framePosition >= input.length {
-                        eof = true
-                        outStatus.pointee = .endOfStream
-                        return nil
-                    }
-                    let remaining = AVAudioFrameCount(max(0, input.length - input.framePosition))
-                    let toRead = min(readBuffer.frameCapacity, min(requestedFrames, remaining))
-                    if toRead == 0 {
-                        eof = true
+                    if eof {
                         outStatus.pointee = .endOfStream
                         return nil
                     }
                     do {
-                        readBuffer.frameLength = 0
-                        try input.read(into: readBuffer, frameCount: toRead)
+                        if let chunk = try readChunk(min(chunkFrames, requestedFrames)), chunk.frameLength > 0 {
+                            outStatus.pointee = .haveData
+                            return chunk
+                        }
                     } catch {
                         readFailure = error
-                        eof = true
-                        outStatus.pointee = .endOfStream
-                        return nil
                     }
-                    if readBuffer.frameLength == 0 {
-                        eof = true
-                        outStatus.pointee = .endOfStream
-                        return nil
-                    }
-                    outStatus.pointee = .haveData
-                    return readBuffer
+                    eof = true
+                    outStatus.pointee = .endOfStream
+                    return nil
                 }
                 if let readFailure { throw readFailure }
                 if status == .error, let conversionError { throw conversionError }
@@ -550,5 +538,111 @@ public enum AudioArchiver {
             throw EngineError(message: "音频压缩未产生音频帧。")
         }
         return try Data(contentsOf: outputURL)
+    }
+
+    /// Normalize any AVAudioFile-readable audio into 16 kHz mono 16-bit FLAC for persistent history.
+    public static func encodeFLAC(from inputURL: URL) throws -> Data {
+        let input = try AVAudioFile(forReading: inputURL)
+        let chunkFrames: AVAudioFrameCount = 32768
+        guard let readBuffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: chunkFrames) else {
+            throw EngineError(message: "音频压缩缓冲区分配失败。")
+        }
+        return try writeFLAC(inputFormat: input.processingFormat, totalInputFrames: input.length) { requested in
+            if input.framePosition >= input.length { return nil }
+            let remaining = AVAudioFrameCount(max(0, input.length - input.framePosition))
+            let toRead = min(readBuffer.frameCapacity, min(requested, remaining))
+            guard toRead > 0 else { return nil }
+            readBuffer.frameLength = 0
+            try input.read(into: readBuffer, frameCount: toRead)
+            return readBuffer.frameLength > 0 ? readBuffer : nil
+        }
+    }
+
+    /// Normalize an in-memory RIFF/WAVE buffer into 16 kHz mono 16-bit FLAC without writing a source WAV to disk.
+    public static func encodeFLAC(wavData: Data) throws -> Data {
+        guard wavData.count >= 12,
+              String(data: wavData.subdata(in: 0..<4), encoding: .ascii) == "RIFF",
+              String(data: wavData.subdata(in: 8..<12), encoding: .ascii) == "WAVE" else {
+            throw EngineError(message: "音频格式无法读取。")
+        }
+        func u16(_ offset: Int) -> UInt16 {
+            UInt16(wavData[offset]) | (UInt16(wavData[offset + 1]) << 8)
+        }
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(wavData[offset]) | (UInt32(wavData[offset + 1]) << 8)
+                | (UInt32(wavData[offset + 2]) << 16) | (UInt32(wavData[offset + 3]) << 24)
+        }
+
+        var offset = 12
+        var formatTag: UInt16 = 0
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample = 0
+        var dataRange: Range<Int>?
+
+        while offset + 8 <= wavData.count {
+            let chunkId = String(data: wavData.subdata(in: offset..<(offset + 4)), encoding: .ascii)
+            let chunkSize = Int(u32(offset + 4))
+            let bodyStart = offset + 8
+            let bodyEnd = min(wavData.count, bodyStart + chunkSize)
+            if chunkId == "fmt ", bodyEnd - bodyStart >= 16 {
+                formatTag = u16(bodyStart)
+                channels = Int(u16(bodyStart + 2))
+                sampleRate = Int(u32(bodyStart + 4))
+                bitsPerSample = Int(u16(bodyStart + 14))
+                if formatTag == 0xFFFE, bodyEnd - bodyStart >= 40 {
+                    formatTag = u16(bodyStart + 24)
+                }
+            } else if chunkId == "data" {
+                dataRange = bodyStart..<bodyEnd
+            }
+            let padded = chunkSize + (chunkSize & 1)
+            offset = bodyStart + padded
+        }
+
+        guard let range = dataRange, channels > 0, sampleRate > 0 else {
+            throw EngineError(message: "录音没有音频帧。")
+        }
+        let commonFormat: AVAudioCommonFormat
+        if formatTag == 3, bitsPerSample == 32 {
+            commonFormat = .pcmFormatFloat32
+        } else if formatTag == 1, bitsPerSample == 16 {
+            commonFormat = .pcmFormatInt16
+        } else {
+            throw EngineError(message: "不支持的音频采样格式。")
+        }
+        let inputFormat: AVAudioFormat?
+        if channels > 2, let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)) {
+            inputFormat = AVAudioFormat(commonFormat: commonFormat, sampleRate: Double(sampleRate), interleaved: true, channelLayout: layout)
+        } else {
+            inputFormat = AVAudioFormat(commonFormat: commonFormat, sampleRate: Double(sampleRate), channels: AVAudioChannelCount(channels), interleaved: true)
+        }
+        guard let inputFormat else {
+            throw EngineError(message: "音频压缩初始化失败。")
+        }
+        let bytesPerFrame = channels * (bitsPerSample / 8)
+        guard bytesPerFrame > 0 else { throw EngineError(message: "音频压缩初始化失败。") }
+        let totalFrames = range.count / bytesPerFrame
+        guard totalFrames > 0 else { throw EngineError(message: "录音没有音频帧。") }
+
+        let chunkFrames: AVAudioFrameCount = 32768
+        guard let readBuffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: chunkFrames) else {
+            throw EngineError(message: "音频压缩缓冲区分配失败。")
+        }
+        var frameOffset = 0
+        return try writeFLAC(inputFormat: inputFormat, totalInputFrames: AVAudioFramePosition(totalFrames)) { requested in
+            guard frameOffset < totalFrames else { return nil }
+            let count = min(Int(readBuffer.frameCapacity), min(Int(requested), totalFrames - frameOffset))
+            guard count > 0 else { return nil }
+            let byteStart = range.lowerBound + frameOffset * bytesPerFrame
+            let byteCount = count * bytesPerFrame
+            readBuffer.frameLength = AVAudioFrameCount(count)
+            let audioBuffer = readBuffer.mutableAudioBufferList.pointee.mBuffers
+            if let dst = audioBuffer.mData {
+                wavData.copyBytes(to: dst.assumingMemoryBound(to: UInt8.self), from: byteStart..<(byteStart + byteCount))
+            }
+            frameOffset += count
+            return readBuffer
+        }
     }
 }

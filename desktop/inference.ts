@@ -2,12 +2,14 @@ import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  AcpmClient,
+  AcpmDiscoveryCache,
   AcpmError,
+  AcpmInferenceClient,
   AcpmModelDTO,
   friendlyAcpmError,
   normalizeAsrLanguage,
 } from './acpm';
+import { applyOnlineProviderBodyOptions } from './online-providers';
 import {
   buildAsrPrompt,
   buildPolishPayload,
@@ -21,7 +23,6 @@ import {
   PromptTemplates,
   protectMarkdownCode,
   restoreMarkdownCode,
-  TRANSLATION_PROMPT,
 } from './prompts';
 import { maxAudioBytes, TaskAudio } from './processes';
 import {
@@ -132,6 +133,7 @@ export interface InferenceClient {
     secrets: OnlineSecrets,
     transcript?: string,
     signal?: AbortSignal,
+    acpmTextReady?: boolean,
   ): Promise<string[]>;
   cancel(taskId: string): Promise<void>;
 }
@@ -140,7 +142,7 @@ export interface InferenceServiceOptions {
   promptsDir: string;
   diagnosticsDir?: string;
   usage?: InferenceUsageRecorder;
-  archiveAudio?: (audio: TaskAudio, taskId: string) => Promise<Buffer | undefined>;
+  archiveAudio?: (audio: TaskAudio | undefined, taskId: string) => Promise<Buffer | undefined>;
   acpmDataDir?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
@@ -161,10 +163,12 @@ export class InferenceService implements InferenceClient {
   private readonly templates: PromptTemplates;
   private readonly diagnosticsDir?: string;
   private readonly usage?: InferenceUsageRecorder;
-  private readonly archiveAudio?: (audio: TaskAudio, taskId: string) => Promise<Buffer | undefined>;
+  private readonly archiveAudio?: (audio: TaskAudio | undefined, taskId: string) => Promise<Buffer | undefined>;
   private readonly acpmDataDir?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly discoveryCache = new AcpmDiscoveryCache();
+  private cachedAcpm?: { key: string; client: AcpmInferenceClient };
   private readonly activeTasks = new Map<string, AbortController>();
 
   constructor(options: InferenceServiceOptions) {
@@ -189,8 +193,12 @@ export class InferenceService implements InferenceClient {
     } catch { /* Diagnostics never interrupt input. */ }
   }
 
-  private createAcpmClient(acpm: AcpmSettings, token: string): AcpmClient {
-    return new AcpmClient({
+  private createAcpmClient(acpm: AcpmSettings, token: string): AcpmInferenceClient {
+    const key = acpm.mode === 'local'
+      ? 'local'
+      : `remote\0${acpm.remoteBaseURL.trim()}\0${token.trim()}`;
+    if (this.cachedAcpm?.key === key) return this.cachedAcpm.client;
+    const client = new AcpmInferenceClient({
       mode: acpm.mode,
       remoteBaseURL: acpm.remoteBaseURL,
       remoteToken: token,
@@ -198,7 +206,10 @@ export class InferenceService implements InferenceClient {
       dataDir: this.acpmDataDir,
       timeoutMs: this.timeoutMs,
       fetchImpl: this.fetchImpl,
+      discoveryCache: this.discoveryCache,
     });
+    this.cachedAcpm = { key, client };
+    return client;
   }
 
   async checkStatus(settings: Settings, secrets: OnlineSecrets, signal?: AbortSignal): Promise<AcpmRuntimeInfo> {
@@ -540,12 +551,7 @@ export class InferenceService implements InferenceClient {
       temperature: 0,
       max_tokens: 4096,
     };
-    try {
-      if (new URL(config.base_url).hostname === 'api.deepseek.com') {
-        body.thinking = { type: 'enabled' };
-        body.reasoning_effort = 'low';
-      }
-    } catch { /* Invalid URL fails in fetch. */ }
+    applyOnlineProviderBodyOptions(config.base_url, config.model, body);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (config.api_key) headers.Authorization = `Bearer ${config.api_key}`;
     let response: Response;
@@ -613,7 +619,7 @@ export class InferenceService implements InferenceClient {
   }
 
   private async acpmChat(
-    client: AcpmClient,
+    client: AcpmInferenceClient,
     model: string,
     system: string,
     payload: unknown,
@@ -828,7 +834,7 @@ export class InferenceService implements InferenceClient {
           onEvent({ event: 'transcript', task_id: request.task_id, text: original, asr_results: structuredClone(candidates) });
         }
 
-        if (request.archive_audio && this.archiveAudio && audio) {
+        if (request.archive_audio && this.archiveAudio) {
           try {
             const archived = await this.archiveAudio(audio, request.task_id);
             controller.signal.throwIfAborted();
@@ -875,7 +881,7 @@ export class InferenceService implements InferenceClient {
           payload.SOURCE_TEXT = masked;
           const generated = await this.generateText(
             request,
-            TRANSLATION_PROMPT,
+            this.templates.translation,
             payload,
             'yanmo-translate-selection',
             'translate',
@@ -989,6 +995,7 @@ export class InferenceService implements InferenceClient {
     secrets: OnlineSecrets,
     transcript?: string,
     signal?: AbortSignal,
+    acpmTextReady?: boolean,
   ): Promise<string[]> {
     if (!hasCorrectionDiff(original, corrected)) return [];
     const payload: Record<string, string> = { ORIGINAL: original, CORRECTED: corrected };
@@ -1004,7 +1011,7 @@ export class InferenceService implements InferenceClient {
       {
         acpm: settings.acpm,
         acpmToken: secrets.acpmToken,
-        acpmTextReady: !onlineText,
+        acpmTextReady: acpmTextReady ?? !onlineText,
         online: onlineText ? { text: onlineText } : {},
       },
       this.templates.correction,

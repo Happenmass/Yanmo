@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  AcpmClient,
+  AcpmSyncClient,
   discoverAcpmRuntime,
   type AcpmDiscovery,
   type AcpmSyncChangeItem,
@@ -705,13 +705,13 @@ export class SyncEngine {
     };
   }
 
-  private createClient(hub: KnownHub, localDisc: AcpmDiscovery | null): AcpmClient {
+  private createClient(hub: KnownHub, localDisc: AcpmDiscovery | null): AcpmSyncClient {
     const secrets = this.secretStore.load();
     if (!secrets?.deviceId || !secrets?.devicePrivateSeedB64) {
       throw new Error('缺少本机同步设备密钥。');
     }
     if (localDisc?.hub_instance_id && localDisc.hub_instance_id === hub.hubInstanceId) {
-      return new AcpmClient({
+      return new AcpmSyncClient({
         mode: 'local',
         caller: 'yanmo-sync',
         dataDir: this.dataDir,
@@ -722,7 +722,7 @@ export class SyncEngine {
     if (!url) {
       throw new Error(`节点 ${hub.hubName} 暂无可用同步地址。`);
     }
-    return new AcpmClient({
+    return new AcpmSyncClient({
       mode: 'remote',
       remoteBaseURL: url,
       popAuth: {
@@ -820,7 +820,7 @@ export class SyncEngine {
   }
 
   private async pullFromHub(
-    client: AcpmClient,
+    client: AcpmSyncClient,
     hubId: string,
     space: { deviceId: string; vaultId: string; dataEncKey: Buffer; keyMacKey: Buffer },
     signal?: AbortSignal,
@@ -979,7 +979,7 @@ export class SyncEngine {
   }
 
   private async pushToHub(
-    client: AcpmClient,
+    client: AcpmSyncClient,
     hubId: string,
     space: { deviceId: string; vaultId: string; dataEncKey: Buffer; keyMacKey: Buffer },
     uploadBlobs = false,
@@ -1074,7 +1074,7 @@ export class SyncEngine {
   }
 
   private async uploadManuscriptBlobsWithClient(
-    client: AcpmClient,
+    client: AcpmSyncClient,
     manuscriptId: string,
     space: { vaultId: string; dataEncKey: Buffer; keyMacKey: Buffer },
     signal?: AbortSignal,
@@ -1185,7 +1185,7 @@ export class SyncEngine {
     let fetchedAudio: Uint8Array | undefined;
     let fetchedScreenshot: Uint8Array | undefined;
 
-    const fetchVerifiedBlob = async (client: AcpmClient, blobId: string): Promise<Buffer | undefined> => {
+    const fetchVerifiedBlob = async (client: AcpmSyncClient, blobId: string): Promise<Buffer | undefined> => {
       const timeoutSig = AbortSignal.timeout(8000);
       const reqSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
       const encrypted = await client.downloadSyncBlob(space.vaultId, blobId, reqSig);
@@ -1198,7 +1198,7 @@ export class SyncEngine {
     };
 
     for (const hub of candidates) {
-      let client: AcpmClient;
+      let client: AcpmSyncClient;
       try {
         client = this.createClient(hub, localDisc);
       } catch {

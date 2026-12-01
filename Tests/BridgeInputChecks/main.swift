@@ -98,6 +98,18 @@ struct BridgeInputChecks {
             print("FAIL: decoded FLAC metadata invalid: rate=\(decoded.fileFormat.sampleRate), ch=\(decoded.fileFormat.channelCount), len=\(decoded.length)")
             exit(1)
         }
-        print("PASS: AudioArchiver encodes 48kHz stereo WAV into valid 16kHz mono FLAC (\(flacData.count) bytes)")
+        let wavBytes = try Data(contentsOf: wavURL)
+        let flacFromMemory = try AudioArchiver.encodeFLAC(wavData: wavBytes)
+        guard flacFromMemory.prefix(4) == Data("fLaC".utf8) else {
+            print("FAIL: in-memory encoded FLAC does not start with fLaC magic")
+            exit(1)
+        }
+        try flacFromMemory.write(to: flacURL, options: .atomic)
+        let decodedMem = try AVAudioFile(forReading: flacURL)
+        guard decodedMem.fileFormat.sampleRate == 16000, decodedMem.fileFormat.channelCount == 1, decodedMem.length == decoded.length else {
+            print("FAIL: in-memory decoded FLAC mismatch: len=\(decodedMem.length) expected=\(decoded.length)")
+            exit(1)
+        }
+        print("PASS: AudioArchiver encodes 48kHz stereo WAV (file & memory) into valid 16kHz mono FLAC (\(flacData.count) / \(flacFromMemory.count) bytes)")
     }
 }

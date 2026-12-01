@@ -1494,3 +1494,87 @@ test('后台同步拉取新文稿后，纠词学习原子入库不覆盖已同�
     } finally { reopened.close(); }
   } finally { await close(); }
 });
+
+test('流式录音 record.finish 跳过全量 WAV 回传，仍通过 taskId 归档音频并在回退时按需调用 audio.fetch', async () => {
+  const wav = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), Buffer.alloc(24, 1)]);
+  const flac = Buffer.from('fLaC\x00streamed-flac');
+  let failFinishStream = false;
+  const { controller, native, inference, close } = fixture(false, true);
+  try {
+    const baseCall = native.call.bind(native);
+    native.call = async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === 'record.finish') {
+        native.calls.push(command);
+        native.arguments.push({ command, args });
+        return { seconds: 1.5, emittedSegments: 0 };
+      }
+      if (command === 'audio.fetch') {
+        native.calls.push(command);
+        native.arguments.push({ command, args });
+        return { audioBase64: wav.toString('base64') };
+      }
+      if (command === 'audio.archive') {
+        native.calls.push(command);
+        native.arguments.push({ command, args });
+        return { audioData: flac.toString('base64') };
+      }
+      if (command === 'audio.release') {
+        native.calls.push(command);
+        native.arguments.push({ command, args });
+        return { ok: true };
+      }
+      return baseCall(command, args);
+    };
+
+    inference.mode = 'acpm';
+    inference.startAsrStream = async () => ({ sessionId: 'sess-stream-1', model: 'qwen3-asr-1.7b' });
+    inference.feedAsrStreamChunk = async () => ({ confirmedText: '流式预览', provisionalText: '' });
+    inference.finishAsrStream = async () => {
+      if (failFinishStream) throw new Error('stream finish boom');
+      return { text: '流式直出正文。', engine: 'qwen3-asr-1.7b', language: 'Chinese', languageSource: 'detected' };
+    };
+    inference.closeAsrStream = async () => {};
+    inference.run = async (request, audio, emit) => {
+      inference.requests.push(request);
+      if (request.pretranscribed) {
+        if (request.archive_audio && audio === undefined) {
+          emit({ task_id: request.task_id, event: 'audio', audio_data: flac.toString('base64') });
+        }
+        emit({ task_id: request.task_id, event: 'result', text: request.text, processed: true });
+        return;
+      }
+      assert.ok(Buffer.isBuffer(audio), '回退路径必须通过 audio.fetch 拿到 WAV Buffer');
+      emit({ task_id: request.task_id, event: 'transcript', text: '回退转写正文。', asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: '回退转写正文。', language: 'Chinese', language_source: 'detected' }] });
+      emit({ task_id: request.task_id, event: 'audio', audio_data: flac.toString('base64') });
+      emit({ task_id: request.task_id, event: 'result', text: '回退转写正文。', processed: true });
+    };
+
+    // Case 1: streaming succeeds -> record.finish receives includeWav: false, no audio.fetch, archives via taskId, releases buffer.
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const taskId1 = String([...native.arguments].reverse().find(entry => entry.command === 'record.start')!.args.taskId);
+    native.emit('audioPreviewChunk', { taskId: taskId1, segmentIndex: 0, pcm16Base64: Buffer.alloc(640, 2).toString('base64') });
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+
+    const finishArgs1 = native.arguments.find(entry => entry.command === 'record.finish')!.args;
+    assert.equal(finishArgs1.includeWav, false);
+    assert.equal(finishArgs1.keepForArchive, true);
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 0);
+    assert.equal(native.calls.filter(c => c === 'audio.release').length, 1);
+    assert.equal(controller.state.draft, '流式直出正文。');
+
+    // Case 2: finishAsrStream fails -> audio.fetch is called on demand, then audio.release cleans up.
+    failFinishStream = true;
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const taskId2 = String([...native.arguments].reverse().find(entry => entry.command === 'record.start')!.args.taskId);
+    native.emit('audioPreviewChunk', { taskId: taskId2, segmentIndex: 0, pcm16Base64: Buffer.alloc(640, 3).toString('base64') });
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 1);
+    assert.equal(native.calls.filter(c => c === 'audio.release').length, 2);
+    assert.equal(controller.state.draft, '回退转写正文。');
+  } finally {
+    await close();
+  }
+});

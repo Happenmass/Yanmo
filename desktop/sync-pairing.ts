@@ -4,8 +4,8 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { checkAcpmURL, type SyncStateSummary } from './shared';
 import {
-  AcpmClient,
   AcpmError,
+  AcpmSyncClient,
   discoverAcpmRuntime,
   type AcpmDiscovery,
   type AcpmHubIdentityResponse,
@@ -307,8 +307,8 @@ export class SyncPairingService {
     return seed;
   }
 
-  private localClient(): AcpmClient {
-    return new AcpmClient({
+  private localClient(): AcpmSyncClient {
+    return new AcpmSyncClient({
       mode: 'local',
       caller: 'yanmo-sync',
       dataDir: this.dataDir,
@@ -321,8 +321,8 @@ export class SyncPairingService {
     dev: DeviceIdentity,
     expectedServerPubkeyFp?: string,
     serverPubkey?: string,
-  ): AcpmClient {
-    return new AcpmClient({
+  ): AcpmSyncClient {
+    return new AcpmSyncClient({
       mode: 'remote',
       remoteBaseURL: baseURL,
       popAuth: {
@@ -352,7 +352,7 @@ export class SyncPairingService {
     this.hubStore.save(list);
   }
 
-  private resolveClientForHub(hubId?: string): AcpmClient {
+  private resolveClientForHub(hubId?: string): AcpmSyncClient {
     const dev = this.ensureDeviceIdentity();
     let localDisc: AcpmDiscovery | null = null;
     try {
@@ -880,7 +880,7 @@ export class SyncPairingService {
     };
   }
 
-  private resolveStrictClientForHub(hubId?: string): AcpmClient {
+  private resolveStrictClientForHub(hubId?: string): AcpmSyncClient {
     const dev = this.ensureDeviceIdentity();
     let localDisc: AcpmDiscovery | null = null;
     try {

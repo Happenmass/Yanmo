@@ -13,7 +13,7 @@ import { SyncEngine } from './sync-engine';
 import { FileKnownHubStore, SyncPairingService, type SyncSecretsRecord, type SyncSecretStore } from './sync-pairing';
 import type { SyncPlatform } from './sync-crypto';
 import { findUpdate, installOnExit, stageUpdate, UpdateError } from './updates';
-import { AcpmSettings, ACTIONS, Action, AppState, busy, Capability, CAPABILITIES, checkAcpmURL, cocoaNow, defaultSettings, migrateSettings, Page, Settings } from './shared';
+import { AcpmSettings, ACTIONS, Action, AppState, busy, Capability, CAPABILITIES, checkAcpmURL, cocoaNow, defaultSettings, Page, Settings } from './shared';
 
 let mainWindow: BrowserWindow;
 let overlay: BrowserWindow;
@@ -659,10 +659,7 @@ app.whenReady().then(async () => {
   if (!existsSync(bridgePath)) throw new Error(windows ? 'Windows 系统桥接尚未接入，当前开发版先提供 Mac。' : '缺少系统桥接，请重新构建言墨。');
   const native = new NativeBridge(bridgePath);
   await native.start();
-  let defaults: Settings = defaultSettings();
-  if (!windows && !process.env.YANMO_DATA_DIR) {
-    try { defaults = migrateSettings(await native.call('legacySettings')); } catch { /* Invalid legacy settings never overwrite the source. */ }
-  }
+  const defaults: Settings = defaultSettings();
   const store = new LibraryStore(dataDirectory, defaults);
   const inference = new InferenceService({
     promptsDir: join(root, 'engine'),
@@ -671,6 +668,10 @@ app.whenReady().then(async () => {
     archiveAudio: async (audio, taskId) => {
       if (typeof audio === 'string') {
         const res = await native.call<{ audioBase64?: string }>('audio.archive', { path: audio });
+        return res.audioBase64 ? Buffer.from(res.audioBase64, 'base64') : undefined;
+      }
+      if (!audio) {
+        const res = await native.call<{ audioBase64?: string }>('audio.archive', { taskId });
         return res.audioBase64 ? Buffer.from(res.audioBase64, 'base64') : undefined;
       }
       const res = await native.call<{ audioBase64?: string }>('audio.archive', { taskId }).catch(async () =>
