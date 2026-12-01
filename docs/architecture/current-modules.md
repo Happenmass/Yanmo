@@ -50,7 +50,8 @@ flowchart TB
 
 | 模块 | 职责与入口 |
 | --- | --- |
-| 跨端契约 | [contracts/](../../contracts/README.md) 集中维护应用分类与风格路由（`app-categories.json`）、Balanced VAD 参数（`vad-params.json`）、纠词判定样例（`correction-diff-cases.json`）及同步密码学向量（`sync-vectors.json`），由 TS 与 Swift 测试双端校验。 |
+| 跨端契约 | [contracts/](../../contracts/README.md) 集中维护应用分类与风格路由（`app-categories.json`）、Balanced VAD 参数（`vad-params.json`）、纠词判定样例（`correction-diff-cases.json`）及同步密码学向量（`sync-vectors.json`），由 Desktop TS、Swift 与 Android JVM（[check-contracts.sh](../../android/check-contracts.sh)）三端校验。 |
+| Android 输入法 | [android/](../../android/README.md) 基于 CyIME 1.15.94 构建 `dev.yanmo.ime`（[架构说明](android-ime-current.md)），接入 `contracts/` 6 组词库同步兼容、与桌面共享的 `engine/polish.txt` / `polish-styles.json` / `correction-terms.txt`，并提供 [check-polish.sh](../../android/check-polish.sh)、[check-sync.sh](../../android/check-sync.sh)、[check-contracts.sh](../../android/check-contracts.sh) 与 [check-large-screen.sh](../../android/check-large-screen.sh) 四项免真机契约校验。 |
 | 界面与分窗状态 | [App.tsx](../../desktop/renderer/App.tsx) 按窗口分发：[Desk](../../desktop/renderer/pages/Desk.tsx)（`useMemo` 统计）、[Manuscripts](../../desktop/renderer/pages/Manuscripts.tsx)（300ms 防抖保存与 flush）、[Dictionary](../../desktop/renderer/pages/Dictionary.tsx)（`term + group`）、[Preferences](../../desktop/renderer/pages/Preferences.tsx)、[Onboarding](../../desktop/renderer/pages/Onboarding.tsx)、[OverlayWindow](../../desktop/renderer/windows/Overlay.tsx) 与 [TranslationWindow](../../desktop/renderer/windows/Translation.tsx)。 |
 | IPC 与原生桥接契约 | [ipc-contract.ts](../../desktop/ipc-contract.ts) 定义 `ActionMap` 与三窗口独立状态切片；[ipc-router.ts](../../desktop/ipc-router.ts) 承载动作分发与校验；[bridge-contract.ts](../../desktop/bridge-contract.ts) 与 [processes.ts](../../desktop/processes.ts) 为 Swift RPC 提供强类型约束。[preload.ts](../../desktop/preload.ts) 暴露分窗订阅与动作调用。 |
 | 桌面主进程与会话 | [main.ts](../../desktop/main.ts) 管理三窗口按需状态推流、菜单栏、Keychain 密钥与更新。[controller.ts](../../desktop/controller.ts) 统筹状态机与交付，并将录音流式状态机拆至 [dictation-session.ts](../../desktop/dictation-session.ts)、纠词学习拆至 [correction-learner.ts](../../desktop/correction-learner.ts)。 |
@@ -60,4 +61,4 @@ flowchart TB
 
 ## 参考文档
 
-- [Mac 实现与验收](../electron-mac-2026-10-21.md) · [识别与正文评测](../asr-fusion.md) · [跨端加密同步与发现协议](acpm-sync-protocol.md) · [历史归档](archive/)
+- [Mac 实现与验收](../electron-mac-2026-10-21.md) · [Android IME 架构](android-ime-current.md) · [识别与正文评测](../asr-fusion.md) · [跨端加密同步与发现协议](acpm-sync-protocol.md) · [历史归档](archive/)

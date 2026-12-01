@@ -112,5 +112,80 @@
     { "bundleId": "com.apple.Terminal", "terminalTitle": "project — ✳ Claude Code — 80×24", "expected": "ai_tools" },
     { "bundleId": "com.googlecode.iterm2", "terminalTitle": "project — Claude Code.md", "expected": "general" },
     { "bundleId": "com.google.Chrome", "terminalTitle": "Claude Code", "expected": "general" }
+  ],
+  "androidPackageGroups": {
+    "ai_tools": [
+      "com.openai.chatgpt",
+      "com.anthropic.claude",
+      "com.google.android.apps.bard",
+      "com.deepseek.chat",
+      "com.microsoft.copilot",
+      "ai.perplexity.app.android",
+      "ai.x.grok",
+      "com.larus.nova",
+      "com.alibaba.tongyi",
+      "com.moonshot.kimichat"
+    ],
+    "messaging": [
+      "com.tencent.mm",
+      "com.tencent.wework",
+      "com.ss.android.lark",
+      "com.ss.android.lark.kami",
+      "com.alibaba.android.rimet",
+      "com.tencent.mobileqq",
+      "com.tencent.tim",
+      "org.telegram.messenger",
+      "org.telegram.messenger.web",
+      "org.thunderdog.challegram",
+      "com.whatsapp",
+      "com.whatsapp.w4b",
+      "com.Slack",
+      "com.discord",
+      "jp.naver.line.android",
+      "org.thoughtcrime.securesms",
+      "com.google.android.apps.messaging",
+      "com.android.mms",
+      "com.hihonor.mms",
+      "com.huawei.mms",
+      "com.samsung.android.messaging",
+      "com.facebook.orca"
+    ],
+    "document": [
+      "md.obsidian",
+      "com.notion.id",
+      "cn.wps.moffice_eng",
+      "com.google.android.apps.docs",
+      "com.google.android.apps.docs.editors.docs",
+      "com.microsoft.office.word",
+      "com.microsoft.office.onenote",
+      "com.tencent.docs",
+      "com.yuque.mobile.android.app",
+      "com.flomoapp.flomo",
+      "com.yinxiang",
+      "com.evernote",
+      "com.hihonor.notepad",
+      "com.huawei.notepad",
+      "com.miui.notes",
+      "com.coloros.note",
+      "com.samsung.android.app.notes",
+      "com.google.android.keep",
+      "com.craft.docs",
+      "com.bear.notes"
+    ],
+    "email": [
+      "com.google.android.gm",
+      "com.microsoft.office.outlook",
+      "com.tencent.androidqqmail",
+      "com.netease.mobimail",
+      "com.netease.mail",
+      "com.readdle.spark"
+    ]
+  },
+  "androidCases": [
+    { "packageName": "com.tencent.mm", "expected": "messaging" },
+    { "packageName": "md.obsidian", "expected": "document" },
+    { "packageName": "com.google.android.gm", "expected": "email" },
+    { "packageName": "com.openai.chatgpt", "expected": "ai_tools" },
+    { "packageName": "com.unknown.app", "expected": "general" }
   ]
 }

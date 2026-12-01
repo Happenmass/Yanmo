@@ -10,6 +10,11 @@
     "termB": "acpm runtime",
     "recordKey": "738924357f4cfd420b867adbf1a9498b6c3f2e49afcdc2938e05805522375fb7"
   },
+  "lexiconKeyGroupedSample": {
+    "term": "言墨 · Antigravity/IDE",
+    "group": "messaging",
+    "recordKey": "72f8a9f11ada3befc925f698e82201ade27b2db5325b7b3925822c3e723f66d8"
+  },
   "blobIdSample": {
     "sha256Hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "blobId": "ea31a20fb587d29feff68b03e42d749aa0a4fac86775bd8f77ef4ada890cea6a",

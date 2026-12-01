@@ -22,6 +22,10 @@ import java.util.regex.Pattern;
 final class Lexicon {
     static final String GLOBAL = "global";
     static final String AI_TOOLS = "ai_tools";
+    static final String CODE_EDITOR = "code_editor";
+    static final String MESSAGING = "messaging";
+    static final String EMAIL = "email";
+    static final String DOCUMENT = "document";
 
     static final int ASR_LIMIT = 64;
     private static final Set<String> AI_APPS = new HashSet<>(java.util.Arrays.asList(
@@ -75,8 +79,18 @@ final class Lexicon {
         }
     }
 
+    static boolean isValidGroup(String group) {
+        return GLOBAL.equals(group) || AI_TOOLS.equals(group) || CODE_EDITOR.equals(group)
+                || MESSAGING.equals(group) || EMAIL.equals(group) || DOCUMENT.equals(group);
+    }
+
     static String groupLabel(String group) {
-        return AI_TOOLS.equals(group) ? "AI 工具" : "全局";
+        if (AI_TOOLS.equals(group)) return "AI 工具";
+        if (CODE_EDITOR.equals(group)) return "代码编辑器";
+        if (MESSAGING.equals(group)) return "聊天";
+        if (EMAIL.equals(group)) return "邮件";
+        if (DOCUMENT.equals(group)) return "文档";
+        return "全局";
     }
 
     private static SharedPreferences settings(Context context) {
@@ -117,7 +131,7 @@ final class Lexicon {
     static synchronized void save(Context context, String id, String term, String group) throws IOException {
         String key = termKey(term);
         if (key.isEmpty()) throw new IOException("请输入词条。");
-        if (!GLOBAL.equals(group) && !AI_TOOLS.equals(group)) throw new IOException("请选择词条分类。");
+        if (!isValidGroup(group)) throw new IOException("请选择词条分类。");
         List<Entry> entries = list(context);
         Entry existing = null;
         for (Entry entry : entries) {

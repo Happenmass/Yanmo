@@ -22,8 +22,14 @@ test('contracts/app-categories.json matches shared TERM_GROUPS and resolveEffect
   const contract = readContract<{
     lexiconGroups: string[];
     styleRoutes: Record<string, Record<string, string>>;
+    androidPackageGroups: Record<string, string[]>;
+    androidCases: Array<{ packageName: string; expected: string }>;
   }>('app-categories.json');
   assert.deepEqual(Object.keys(TERM_GROUPS), contract.lexiconGroups);
+  assert.ok(contract.androidCases.length > 0);
+  for (const key of Object.keys(contract.androidPackageGroups)) {
+    assert.ok(contract.lexiconGroups.includes(key));
+  }
   const autoRoutes = contract.styleRoutes[AUTO_STYLE];
   assert.ok(autoRoutes);
   assert.equal(resolveEffectiveStyle(AUTO_STYLE, 'messaging'), autoRoutes.messaging);
@@ -60,6 +66,7 @@ test('contracts/sync-vectors.json matches sync-crypto derivation and encoding', 
     dataEncKeyHex: string;
     keyMacKeyHex: string;
     lexiconKeySample: { termA: string; termB: string; recordKey: string };
+    lexiconKeyGroupedSample: { term: string; group: string; recordKey: string };
     blobIdSample: { sha256Hex: string; blobId: string; blobAadUtf8: string };
     recordAadSample: string;
   }>('sync-vectors.json');
@@ -76,6 +83,10 @@ test('contracts/sync-vectors.json matches sync-crypto derivation and encoding', 
 
   assert.equal(computeLexiconRecordKey(keys.keyMacKey, vec.lexiconKeySample.termA), vec.lexiconKeySample.recordKey);
   assert.equal(computeLexiconRecordKey(keys.keyMacKey, vec.lexiconKeySample.termB), vec.lexiconKeySample.recordKey);
+  assert.equal(
+    computeLexiconRecordKey(keys.keyMacKey, vec.lexiconKeyGroupedSample.term, vec.lexiconKeyGroupedSample.group),
+    vec.lexiconKeyGroupedSample.recordKey,
+  );
 
   const blobId = computeBlobId(keys.keyMacKey, vec.blobIdSample.sha256Hex);
   assert.equal(blobId, vec.blobIdSample.blobId);

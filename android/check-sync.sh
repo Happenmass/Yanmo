@@ -16,7 +16,7 @@ test -f "$json_jar" || { echo "Missing $json_jar; run android/check-polish.sh fi
 bcprov_jar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcprov-jdk18on/1.79" -name 'bcprov-jdk18on-1.79.jar' | head -n1)"
 test -f "$bcprov_jar" || { echo "Missing bcprov-jdk18on-1.79.jar in Gradle cache"; exit 1; }
 
-desktop_repo="${YANMO_DESKTOP_REPO:-/Users/guhappen/code/Yanmo}"
+desktop_repo="${YANMO_DESKTOP_REPO:-$(pwd)}"
 test -f "$desktop_repo/desktop/sync-crypto.ts" || { echo "Missing Desktop repo at $desktop_repo"; exit 1; }
 
 work="$(mktemp -d)"
