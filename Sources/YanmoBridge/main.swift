@@ -255,7 +255,7 @@ final class Bridge {
                 let transcript = args["transcript"] as? String
                 let inputEventID = args["inputEventId"] as? String
                 let characterCount = args["characterCount"] as? Int
-                let writing = Task {
+                let writing = Task { [self] in
                     try await InputDestination.pasteAtCurrentFocus(text) { application in
                         if let inputEventID, let characterCount {
                             let name = application.localizedName ?? "当前应用"

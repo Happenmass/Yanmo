@@ -1,0 +1,19 @@
+{
+  "rootSeedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "recoveryCode": "YM1-AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4IB-CEQT-CQKR-MFYY-DENB-WHA5-DYPS-HMY",
+  "vaultId": "wy3cv5gt4t4nrdyl2oqabli4aa",
+  "ownerPublicKeyB64": "ZTnHoh3rNVVAHprc5UEgR2tZ2XI3cKDW8zFNOlh20mM",
+  "dataEncKeyHex": "6e1ecf9a4742822ce4b20f0230c594f0721b61551209af996f4b99353f90e61b",
+  "keyMacKeyHex": "eb8a4666b197bf2eae819a82f316de2cf687189934e150b51954de38a403342d",
+  "lexiconKeySample": {
+    "termA": "  Ａｃｐｍ   Runtime ",
+    "termB": "acpm runtime",
+    "recordKey": "738924357f4cfd420b867adbf1a9498b6c3f2e49afcdc2938e05805522375fb7"
+  },
+  "blobIdSample": {
+    "sha256Hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "blobId": "ea31a20fb587d29feff68b03e42d749aa0a4fac86775bd8f77ef4ada890cea6a",
+    "blobAadUtf8": "yanmo-blob-v1|wy3cv5gt4t4nrdyl2oqabli4aa|ea31a20fb587d29feff68b03e42d749aa0a4fac86775bd8f77ef4ada890cea6a"
+  },
+  "recordAadSample": "yanmo-sync-v1|wy3cv5gt4t4nrdyl2oqabli4aa|lexicon|rk-1|01795584812345-0000-dev1|0|"
+}

@@ -1,48 +1,5 @@
 import Foundation
 
-public struct Manuscript: Codable, Identifiable, Equatable {
-    public var id = UUID()
-    public var date = Date()
-    public var original: String
-    public var text: String
-    public var seconds: Double
-    public var application: String
-    public var polished: Bool
-    public var deliveryNote: String?
-
-    public init(original: String, text: String, seconds: Double, application: String, polished: Bool) {
-        self.original = original
-        self.text = text
-        self.seconds = seconds
-        self.application = application
-        self.polished = polished
-        self.deliveryNote = nil
-    }
-}
-
-public struct LexiconEntry: Codable, Identifiable, Equatable {
-    public var id = UUID()
-    public var term: String
-    public var hint: String
-    public var aliases: [String]? // Optional for compatibility with 0.1 libraries.
-
-    public init(term: String, hint: String = "", aliases: [String] = []) {
-        self.term = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.hint = hint.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.aliases = aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && $0 != self.term }
-    }
-}
-
-public enum HistoryRetention: Int, Codable, CaseIterable {
-    case forever = 0, day = 1, week = 7, month = 30, year = 365
-    public var label: String {
-        switch self { case .forever: return "一直保留"; case .day: return "24 小时"; case .week: return "7 天"; case .month: return "30 天"; case .year: return "1 年" }
-    }
-    public func includes(_ date: Date, now: Date = Date()) -> Bool {
-        self == .forever || date >= now.addingTimeInterval(-Double(rawValue) * 86400)
-    }
-}
-
 /// Carbon modifier bits are persisted; FN uses the secondary-function bit and
 /// is dispatched by the event tap, never registered as a Carbon hotkey.
 public struct InputShortcut: Codable, Equatable, Identifiable {
@@ -97,14 +54,6 @@ public struct InputShortcut: Codable, Equatable, Identifiable {
     }
 }
 
-public enum WritingStyle: String, CaseIterable, Codable {
-    case auto = "按应用自动"
-    case natural = "自然整理"
-    case verbatim = "保留原话"
-    case message = "即时消息"
-    case document = "文档段落"
-}
-
 public enum ApplicationCategory {
     // Prefer full app identifiers. A store category such as developer-tools
     // covers AI apps, editors, terminals and many tools outside these groups.
@@ -143,46 +92,5 @@ public enum ApplicationCategory {
             return "ai_tools"
         }
         return "general"
-    }
-}
-
-public struct Library: Codable {
-    public var manuscripts: [Manuscript] = []
-    public var lexicon: [LexiconEntry] = []
-    public init() {}
-}
-
-public struct UsageSummary {
-    public let characters: Int
-    public let audioSeconds: Double
-    public let charactersPerMinute: Int
-    public let dailyCharacters: [Date: Int]
-    public var activeDays: Int { dailyCharacters.count }
-    public init(_ manuscripts: [Manuscript], calendar: Calendar = .current) {
-        characters = manuscripts.reduce(0) { $0 + $1.text.count }
-        let timed = manuscripts.filter { $0.seconds.isFinite && $0.seconds > 0 }
-        audioSeconds = timed.reduce(0) { $0 + $1.seconds }
-        charactersPerMinute = audioSeconds > 0 ? Int((Double(timed.reduce(0) { $0 + $1.text.count }) * 60 / audioSeconds).rounded()) : 0
-        dailyCharacters = manuscripts.reduce(into: [:]) { days, item in
-            days[calendar.startOfDay(for: item.date), default: 0] += item.text.count
-        }
-    }
-}
-
-public struct LibraryFile {
-    public let url: URL
-    public init(url: URL) { self.url = url }
-
-    public func read() throws -> Library {
-        guard FileManager.default.fileExists(atPath: url.path) else { return Library() }
-        return try JSONDecoder().decode(Library.self, from: Data(contentsOf: url))
-    }
-
-    public func write(_ library: Library) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(library).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }

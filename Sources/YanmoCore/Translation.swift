@@ -1,13 +1,5 @@
 import Foundation
 
-public enum TranslationLanguage: String, Codable, CaseIterable, Identifiable {
-    case english = "en", simplifiedChinese = "zh-Hans", japanese = "ja", german = "de"
-    public var id: String { rawValue }
-    public var label: String {
-        switch self { case .english: return "英语"; case .simplifiedChinese: return "简体中文"; case .japanese: return "日语"; case .german: return "德语" }
-    }
-}
-
 public enum InputAction: String, Codable, CaseIterable, Identifiable {
     case dictation, voiceTranslation, selectionTranslation
     public var id: String { rawValue }

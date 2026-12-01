@@ -1,0 +1,12 @@
+{
+  "sampleRate": 16000,
+  "frameDurationMs": 20,
+  "minSpeechMs": 260,
+  "postPadMs": 320,
+  "shortUtteranceMs": 2500,
+  "longUtteranceMs": 15000,
+  "pauseShortMs": 1200,
+  "pauseMediumMs": 800,
+  "pauseLongMs": 400,
+  "maxSegmentMs": 24000
+}

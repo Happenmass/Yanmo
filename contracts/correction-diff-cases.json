@@ -1,0 +1,88 @@
+{
+  "cases": [
+    {
+      "name": "invisible AX chars ignored",
+      "original": "明天联系沈砚。",
+      "draft": "\u200B明天联系\uFEFF沈砚。\uFFFC",
+      "substantive": false
+    },
+    {
+      "name": "line ending and NBSP normalized",
+      "original": "第一行\n第二行",
+      "draft": "第一行\r\n第二行\u00A0 ",
+      "substantive": false
+    },
+    {
+      "name": "trailing sentence punctuation removed",
+      "original": "明天联系沈砚。",
+      "draft": "明天联系沈砚",
+      "substantive": false
+    },
+    {
+      "name": "trailing sentence punctuation added",
+      "original": "明天联系沈砚",
+      "draft": "明天联系沈砚！",
+      "substantive": false
+    },
+    {
+      "name": "pre-existing prefix untouched original",
+      "original": "明天联系沈砚。",
+      "draft": "@张三 明天联系沈砚。",
+      "substantive": false
+    },
+    {
+      "name": "pre-existing CJK prefix longer sentence",
+      "original": "明天联系沈砚。",
+      "draft": "请问明天联系沈砚。",
+      "substantive": false
+    },
+    {
+      "name": "trailing continuation untouched original",
+      "original": "明天联系沈砚。",
+      "draft": "明天联系沈砚。\n顺便发我",
+      "substantive": false
+    },
+    {
+      "name": "empty or whitespace draft",
+      "original": "明天联系沈砚。",
+      "draft": "   ",
+      "substantive": false
+    },
+    {
+      "name": "Chinese character correction",
+      "original": "明天联系沈言。",
+      "draft": "明天联系沈砚。",
+      "substantive": true
+    },
+    {
+      "name": "correction inside prefixed draft",
+      "original": "明天联系沈言确认方案。",
+      "draft": "草稿：明天联系沈砚确认方案。",
+      "substantive": true
+    },
+    {
+      "name": "spacing and case correction",
+      "original": "检查 post grass QL",
+      "draft": "检查 PostgreSQL",
+      "substantive": true
+    },
+    {
+      "name": "Latin word completion",
+      "original": "检查 Postgre",
+      "draft": "检查 PostgreSQL",
+      "substantive": true
+    },
+    {
+      "name": "short CJK phrase completion",
+      "original": "联系沈",
+      "draft": "联系沈砚",
+      "substantive": true
+    },
+    {
+      "name": "version suffix edit",
+      "original": "看下 v1.",
+      "draft": "看下 v1.2",
+      "substantive": true
+    }
+  ]
+}

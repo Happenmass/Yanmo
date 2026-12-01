@@ -12,27 +12,40 @@ func require(_ condition: @autoclosure () throws -> Bool, _ message: String) thr
 @main
 struct Checks {
     static func main() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = LibraryFile(url: folder.appendingPathComponent("library.json"))
-        try require(file.read().manuscripts.isEmpty, "New library must start empty")
-        var library = Library()
-        library.manuscripts.append(Manuscript(original: "嗯预算不是三百是三千五百元", text: "预算不是三百，是三千五百元。", seconds: 5.6, application: "文本编辑", polished: true))
-        library.manuscripts[0].deliveryNote = "未写入：光标位置已改变"
-        library.lexicon.append(LexiconEntry(term: "言墨", hint: "产品名"))
-        try file.write(library)
-        let restored = try file.read()
-        try require(restored.manuscripts == library.manuscripts && restored.lexicon == library.lexicon, "Original, edited text, IDs and lexicon must survive persistence")
-        let permissions = try FileManager.default.attributesOfItem(atPath: file.url.path)[.posixPermissions] as? Int
-        try require(permissions == 0o600, "Library must be private to the user")
-        print("PASS: manuscript and lexicon persistence, private permissions")
+        let contractsDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("contracts")
 
-        try Data("{broken".utf8).write(to: file.url)
-        var rejected = false
-        do { _ = try file.read() } catch { rejected = true }
-        try require(rejected, "Corrupt data must not silently reset the library")
-        try require(String(contentsOf: file.url) == "{broken", "Corrupt source must be preserved")
-        print("PASS: corrupt library is rejected and preserved")
+        do {
+            let appCatData = try Data(contentsOf: contractsDir.appendingPathComponent("app-categories.json"))
+            struct AppCategoryContract: Decodable {
+                struct TestCase: Decodable { let bundleId: String; let terminalTitle: String?; let expected: String }
+                let cases: [TestCase]
+            }
+            let appContract = try JSONDecoder().decode(AppCategoryContract.self, from: appCatData)
+            try require(!appContract.cases.isEmpty, "contracts/app-categories.json must contain test cases")
+            for item in appContract.cases {
+                try require(ApplicationCategory.detect(bundleID: item.bundleId, terminalTitle: item.terminalTitle) == item.expected, "Contract app category for \(item.bundleId)")
+            }
+
+            let vadData = try Data(contentsOf: contractsDir.appendingPathComponent("vad-params.json"))
+            struct VadContract: Decodable {
+                let minSpeechMs: Int; let postPadMs: Int; let shortUtteranceMs: Int; let longUtteranceMs: Int
+                let pauseShortMs: Int; let pauseMediumMs: Int; let pauseLongMs: Int; let maxSegmentMs: Int
+            }
+            let vadContract = try JSONDecoder().decode(VadContract.self, from: vadData)
+            try require(vadContract.minSpeechMs == AdaptiveVad.minSpeechMs
+                && vadContract.postPadMs == AdaptiveVad.postPadMs
+                && vadContract.shortUtteranceMs == AdaptiveVad.shortUtteranceMs
+                && vadContract.longUtteranceMs == AdaptiveVad.longUtteranceMs
+                && vadContract.pauseShortMs == AdaptiveVad.pauseShortMs
+                && vadContract.pauseMediumMs == AdaptiveVad.pauseMediumMs
+                && vadContract.pauseLongMs == AdaptiveVad.pauseLongMs
+                && vadContract.maxSegmentMs == AdaptiveVad.maxSegmentMs, "contracts/vad-params.json must match AdaptiveVad thresholds")
+            print("PASS: shared app-categories and vad-params contracts")
+        }
 
         for (bundleID, expected) in [
             ("com.openai.codex", "ai_tools"), ("com.anthropic.claudefordesktop", "ai_tools"),
@@ -85,9 +98,7 @@ struct Checks {
         try require(InputShortcut(keyCode: 63, modifiers: 0, keyLabel: "Fn").isFn, "Existing Fn labels must remain compatible")
         try require(ShortcutBinding.conflict(in: bindings) == nil, "Default action shortcuts must not collide")
         try require(ShortcutBinding.conflict(in: bindings + [ShortcutBinding(action: .selectionTranslation, shortcut: .fn)]) != nil, "Cross-action duplicate must be rejected")
-        try require(TranslationLanguage.allCases.count == 4, "First release has exactly four target languages")
-        try require(JSONDecoder().decode(TranslationLanguage.self, from: JSONEncoder().encode(TranslationLanguage.german)) == .german, "Target language must survive persistence")
-        print("PASS: translation targets and independent shortcut conflict detection")
+        print("PASS: independent shortcut conflict detection")
 
         let controlSpace = InputShortcut(keyCode: 49, modifiers: 4096, keyLabel: "Space")
         try require(controlSpace.validationError == nil && controlSpace.needsEventTap, "Control+Space must bypass Carbon/system hotkey interception through the event tap")
@@ -99,49 +110,6 @@ struct Checks {
         try require(!InputShortcut.standard.needsEventTap, "Unrelated Control+Option+Space must retain Carbon registration")
         print("PASS: Control+Space routing and modifier-only coexistence")
 
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        try require(HistoryRetention.week.includes(now.addingTimeInterval(-6 * 86400), now: now), "Recent history must remain")
-        try require(!HistoryRetention.week.includes(now.addingTimeInterval(-8 * 86400), now: now), "Expired history must be pruned")
-        let legacy = Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"term\":\"言墨\",\"hint\":\"产品\"}".utf8)
-        try require(JSONDecoder().decode(LexiconEntry.self, from: legacy).aliases == nil, "Existing 0.1 dictionary entries must remain readable")
-        print("PASS: retention boundaries and legacy dictionary migration")
-        var timed = Manuscript(original: "测试", text: "测试文本", seconds: 30, application: "言墨", polished: false)
-        timed.date = now
-        var untimed = timed; untimed.seconds = 0
-        let usage = UsageSummary([timed, untimed])
-        try require(usage.characters == 8 && usage.audioSeconds == 30 && usage.charactersPerMinute == 8, "Only timed records contribute to speaking speed")
-        try require(usage.activeDays == 1 && UsageSummary([]).charactersPerMinute == 0, "Activity groups by day and handles empty history")
-        print("PASS: usage totals, speaking speed and active days")
-        let markdown = MarkdownDocument("""
-        # Title **bold**
-
-        - First `value`
-          - Nested
-
-        > A quote
-
-        ```python
-        print("hello")
-        ```
-
-        | Key | Value |
-        | --- | ---: |
-        | timeout | 30 |
-
-        ---
-        """)
-        try require(markdown.blocks.count == 7, "Markdown blocks must preserve headings, nesting, quotes, code, tables and rule")
-        if case .heading(1) = markdown.blocks[0].kind {} else { throw CheckFailure(description: "Heading level lost") }
-        try require(markdown.blocks[0].text.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }, "Bold span must survive parsing")
-        try require(markdown.blocks[1].marker == "•" && markdown.blocks[2].depth == 2 && markdown.blocks[3].quoted, "Nested list and quote structure must survive")
-        if case .code("python") = markdown.blocks[4].kind {} else { throw CheckFailure(description: "Code fence language lost") }
-        try require(String(markdown.blocks[4].text.characters) == "print(\"hello\")\n", "Code content must remain literal")
-        if case .table(let rows, let columns) = markdown.blocks[5].kind {
-            try require(rows.count == 2 && rows[0].header && rows[1].cells.count == 2 && columns[1].alignment == .right, "Table cells and alignment must survive")
-        } else { throw CheckFailure(description: "GFM table lost") }
-        let plain = MarkdownDocument("普通文本 & <script>alert(1)</script>")
-        try require(!plain.blocks.isEmpty, "Untrusted text must render locally as content")
-        print("PASS: structured Markdown parsing and literal code preservation")
         let copiedHTML = """
         <meta charset="utf-8"><h2>Setup &amp; usage</h2><p>Use <strong>local mode</strong> and <em>check</em> <code>retry_count</code>.</p>
         <ol start="3"><li>Install<ul><li>Keep data local</li></ul></li><li>Run</li></ol>
@@ -156,9 +124,6 @@ struct Checks {
         """
         let converted = SelectionMarkdown.fromHTML(copiedHTML) ?? ""
         try require(converted.contains("## Setup & usage") && converted.contains("**local mode**") && converted.contains("*check*") && converted.contains("`retry_count`"), "Copied HTML must retain heading, emphasis and inline code")
-        let richDocument = MarkdownDocument(converted)
-        try require(richDocument.blocks.contains { $0.depth == 2 } && richDocument.blocks.contains { $0.marker == "3." } && richDocument.blocks.contains { $0.quoted }, "Copied nested lists, numbering and quotes must render structurally")
-        try require(richDocument.blocks.contains { if case .table = $0.kind { return true }; return false }, "Copied HTML table must become a Markdown table")
         try require(converted.contains("[Docs](https://example.com/docs)"), "Link labels and addresses retained")
         try require(converted.contains("    return \"Hello\"\n\n# keep blank line"), "Highlighted code must preserve exact whitespace and decoded entities")
         print("PASS: copied rich HTML becomes structured Markdown with literal code")
@@ -297,26 +262,21 @@ struct Checks {
         }
 
         do {
-            // 8. CorrectionDiff normalization, safe-boundary containment, and substantive changes
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚。", draft: "\u{200B}明天联系\u{FEFF}沈砚。\u{FFFC}"), "Invisible AX chars must be ignored")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "第一行\n第二行", draft: "第一行\r\n第二行\u{00A0} "), "Line-ending and NBSP normalization must match")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚。", draft: "明天联系沈砚"), "Trailing sentence punctuation removal must skip")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚", draft: "明天联系沈砚！"), "Trailing sentence punctuation addition must skip")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚。", draft: "@张三 明天联系沈砚。"), "Pre-existing prefix with untouched original must skip")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚。", draft: "请问明天联系沈砚。"), "Pre-existing CJK prefix with longer untouched sentence must skip")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚。", draft: "明天联系沈砚。\n顺便发我"), "Trailing continuation with untouched original must skip")
-            try require(!CorrectionDiff.hasSubstantiveChange(original: "明天联系沈砚。", draft: "   "), "Empty or whitespace-only draft must skip")
+            // 8. CorrectionDiff normalization, safe-boundary containment, and shared contract cases
+            let diffData = try Data(contentsOf: contractsDir.appendingPathComponent("correction-diff-cases.json"))
+            struct DiffContract: Decodable {
+                struct Case: Decodable { let name: String; let original: String; let draft: String; let substantive: Bool }
+                let cases: [Case]
+            }
+            let diffContract = try JSONDecoder().decode(DiffContract.self, from: diffData)
+            try require(diffContract.cases.count >= 10, "contracts/correction-diff-cases.json must hold cases")
+            for item in diffContract.cases {
+                try require(CorrectionDiff.hasSubstantiveChange(original: item.original, draft: item.draft) == item.substantive, "Contract CorrectionDiff case failed: \(item.name)")
+            }
 
-            try require(CorrectionDiff.hasSubstantiveChange(original: "明天联系沈言。", draft: "明天联系沈砚。"), "Chinese character correction must trigger")
-            try require(CorrectionDiff.hasSubstantiveChange(original: "明天联系沈言确认方案。", draft: "草稿：明天联系沈砚确认方案。"), "Correction inside prefixed draft must trigger")
-            try require(CorrectionDiff.hasSubstantiveChange(original: "检查 post grass QL", draft: "检查 PostgreSQL"), "Spacing and case correction must trigger")
-            try require(CorrectionDiff.hasSubstantiveChange(original: "检查 Postgre", draft: "检查 PostgreSQL"), "Latin word completion must not be swallowed by containment")
-            try require(CorrectionDiff.hasSubstantiveChange(original: "联系沈", draft: "联系沈砚"), "Short CJK phrase completion must not be swallowed by containment")
-            try require(CorrectionDiff.hasSubstantiveChange(original: "看下 v1.", draft: "看下 v1.2"), "Version suffix edit must trigger")
-
-            print("PASS: CorrectionDiff normalization and substantive edit guards")
+            print("PASS: CorrectionDiff normalization, substantive edit guards, and shared contract")
         }
 
-        print("16 core checks passed")
+        print("core checks passed")
     }
 }
