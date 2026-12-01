@@ -12,6 +12,7 @@ import {
   mergeLexiconState,
   SyncEngine,
   type LexiconSyncPayload,
+  type ManuscriptSyncPayload,
 } from '../sync-engine';
 import { compareHlc, formatHlc, HlcClock, parseHlc } from '../sync-hlc';
 import {
@@ -581,4 +582,191 @@ test('高版本密文载荷未知字段透传保留，不丢失未来版本字�
     () => formatHlc(1_795_585_100_001, 0, 'local-dev'),
   );
   assert.deepEqual(merged.syncEntry.meta.unknownFields, { future_tags: ['brand', 'pinned'] });
+});
+
+test('畸形同步文稿在事务提交前校验回滚且不损坏本地库，含异常字段的远端文稿被清洗', async () => {
+  let simTime = Date.now();
+  const nowFn = () => {
+    simTime += 50;
+    return simTime;
+  };
+  const hub = createMockSyncHub({ baseURL: 'http://192.168.1.33:18790', nowMs: nowFn });
+  const mac = createNodeEnv('yanmo-m7-badms-mac-', nowFn, hub.fetchImpl);
+  const peer = createNodeEnv('yanmo-m7-badms-peer-', nowFn, hub.fetchImpl);
+  hub.writeRuntimeJson(mac.dir);
+
+  try {
+    await mac.pairing.enableOnLocalHub('MacHost', 'macos');
+    const invite = await mac.pairing.createInvitePairing({ advertiseAddrs: ['192.168.1.33'] });
+    await peer.pairing.redeemInvitePairing(invite.qrUri, 'PeerMac', 'macos');
+
+    mac.store.library.manuscripts.push({
+      id: 'ms-keep-safe',
+      date: cocoaNow(),
+      original: '安全原稿',
+      text: '安全文稿。',
+      seconds: 1.5,
+      application: 'Notes',
+      polished: true,
+    });
+    mac.store.persist();
+    await mac.engine.syncWithHub(hub.hubInstanceId);
+
+    // 1. 直接事务注入非法 date=NaN 的同步文稿，必须在 COMMIT 前校验抛出并完整回滚
+    assert.throws(() => {
+      mac.store.applyRemoteSyncTransaction((ctx) => {
+        ctx.setHubCursor(hub.hubInstanceId, 99, simTime);
+        ctx.upsertRemoteManuscript({
+          id: 'ms-corrupt',
+          date: Number.NaN,
+          original: 'bad',
+          text: 'bad',
+          seconds: 1,
+          application: 'Notes',
+          polished: true,
+        }, false);
+      });
+    }, /文稿库中存在无效内容/);
+    assert.equal(mac.store.library.manuscripts.some(m => m.id === 'ms-corrupt'), false);
+    assert.equal(mac.store.library.manuscripts.some(m => m.id === 'ms-keep-safe'), true);
+    assert.notEqual(mac.store.getHubCursor(hub.hubInstanceId).lastPulledSeq, 99);
+
+    const reopened = new LibraryStore(mac.dir, defaultSettings());
+    try {
+      assert.equal(reopened.library.manuscripts.some(m => m.id === 'ms-keep-safe'), true);
+      assert.equal(reopened.library.manuscripts.some(m => m.id === 'ms-corrupt'), false);
+    } finally {
+      reopened.close();
+    }
+
+    // 2. 远端载荷含负 recording_ended_at_ms 与非字符串 asr_results 语言字段时，拉取自动清洗不报错
+    const space = deriveSpaceKeys(Buffer.from(peer.secretStore.load()!.rootSeedB64!, 'base64url'));
+    const peerMsId = 'ms-sanitize-peer';
+    const hlc = formatHlc(simTime + 200, 0, peer.secretStore.load()!.deviceId);
+    const msPayload: ManuscriptSyncPayload = {
+      schema_version: 1,
+      id: peerMsId,
+      date: cocoaNow(),
+      occurred_at: new Date().toISOString(),
+      recording_ended_at_ms: -42,
+      seconds: 2.1,
+      application: 'Notes',
+      original: '测试清洗',
+      asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: '测试清洗', language: 123, language_source: 456 } as unknown as ManuscriptSyncPayload['asr_results'][number]],
+      text: '测试清洗。',
+      polished: true,
+      user_edited: false,
+      delivery_note: null,
+      audio_warning: null,
+      source_device_id: peer.secretStore.load()!.deviceId,
+      audio_blob: null,
+      screenshot_blob: null,
+    };
+    hub.syncRecords.set(`${space.vaultId}:manuscript:${peerMsId}`, {
+      vault_id: space.vaultId,
+      seq: hub.getLatestSeq() + 1,
+      collection: 'manuscript',
+      record_key: peerMsId,
+      version_hlc: hlc,
+      origin_device_id: peer.secretStore.load()!.deviceId,
+      deleted: false,
+      updated_at_ms: simTime,
+      ciphertext: encryptSyncRecord(space.dataEncKey, space.vaultId, 'manuscript', peerMsId, hlc, false, msPayload, peer.secretStore.load()!.deviceId),
+    });
+
+    await mac.engine.syncWithHub(hub.hubInstanceId);
+    const pulled = mac.store.library.manuscripts.find(m => m.id === peerMsId);
+    assert.ok(pulled);
+    assert.equal(pulled.recordingEndedAtMs, undefined);
+    assert.equal(pulled.asrResults?.[0]?.language, undefined);
+    assert.equal(pulled.asrResults?.[0]?.language_source, undefined);
+  } finally {
+    mac.cleanup();
+    peer.cleanup();
+  }
+});
+
+test('同一 pull 批次内对新建词条连续出现两次更新时，lexiconById 与合并状态正确推进不崩溃', async () => {
+  let simTime = Date.now();
+  const nowFn = () => {
+    simTime += 50;
+    return simTime;
+  };
+  const hub = createMockSyncHub({ baseURL: 'http://192.168.1.34:18790', nowMs: nowFn });
+  const peerDeviceId = 'peer-batch-lex';
+  let injectedTwoUpdates = false;
+  let extraBatchFetch: typeof fetch | null = null;
+  const wrappedFetch: typeof fetch = (input, init) => (extraBatchFetch ? extraBatchFetch(input, init) : hub.fetchImpl(input, init));
+
+  const mac = createNodeEnv('yanmo-m7-batchlex-mac-', nowFn, wrappedFetch);
+  hub.writeRuntimeJson(mac.dir);
+
+  try {
+    await mac.pairing.enableOnLocalHub('MacHost', 'macos');
+    const space = deriveSpaceKeys(Buffer.from(mac.secretStore.load()!.rootSeedB64!, 'base64url'));
+    const rk = computeLexiconRecordKey(space.keyMacKey, 'BatchBrandNewTerm', 'global');
+    const hlc1 = formatHlc(simTime + 100, 0, peerDeviceId);
+    const hlc2 = formatHlc(simTime + 200, 0, peerDeviceId);
+    const p1: LexiconSyncPayload = {
+      schema_version: 1,
+      local_id: 'peer-lex-batch-1',
+      term: 'BatchBrandNewTerm',
+      hint: '第一版解释',
+      aliases: [],
+      removed_aliases: [],
+      group: 'global',
+      device_counts: { [peerDeviceId]: 1 },
+      last_matched_at_ms: null,
+      created_at_ms: simTime + 100,
+    };
+    const p2: LexiconSyncPayload = {
+      ...p1,
+      hint: '第二版更新解释',
+      device_counts: { [peerDeviceId]: 2 },
+    };
+
+    extraBatchFetch = async (input, init) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (!injectedTwoUpdates && urlStr.includes('/changes') && (!init?.method || init.method.toUpperCase() === 'GET')) {
+        injectedTwoUpdates = true;
+        return new Response(JSON.stringify({
+          hub_instance_id: hub.hubInstanceId,
+          changes: [
+            {
+              vault_id: space.vaultId,
+              seq: 1,
+              collection: 'lexicon',
+              record_key: rk,
+              version_hlc: hlc1,
+              origin_device_id: peerDeviceId,
+              deleted: false,
+              updated_at_ms: simTime + 100,
+              ciphertext: encryptSyncRecord(space.dataEncKey, space.vaultId, 'lexicon', rk, hlc1, false, p1, peerDeviceId),
+            },
+            {
+              vault_id: space.vaultId,
+              seq: 2,
+              collection: 'lexicon',
+              record_key: rk,
+              version_hlc: hlc2,
+              origin_device_id: peerDeviceId,
+              deleted: false,
+              updated_at_ms: simTime + 200,
+              ciphertext: encryptSyncRecord(space.dataEncKey, space.vaultId, 'lexicon', rk, hlc2, false, p2, peerDeviceId),
+            },
+          ],
+          latest_seq: 2,
+          has_more: false,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return hub.fetchImpl(input, init);
+    };
+
+    await mac.engine.syncWithHub(hub.hubInstanceId);
+    const matching = mac.store.library.lexicon.filter(t => t.term === 'BatchBrandNewTerm');
+    assert.equal(matching.length, 1);
+    assert.equal(matching[0].hint, '第二版更新解释');
+  } finally {
+    mac.cleanup();
+  }
 });

@@ -34,6 +34,7 @@ import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -65,7 +66,7 @@ public final class YanmoActivity extends ComponentActivity {
     private static final int MIC_REQUEST = 200;
     private static final String MIC_PROMPTED = "microphonePrompted";
     private static final String[] TABS = {"书案", "文稿", "词库", "设置"};
-    private static final String[] TERM_GROUPS = {Lexicon.GLOBAL, Lexicon.AI_TOOLS};
+    private static final String[] TERM_GROUPS = Lexicon.ALL_GROUPS;
 
     private enum Screen {
         DESK(0), TRIAL(0), HISTORY(1), MANUSCRIPT(1), DICTIONARY(2), TERM(2), SETTINGS(3), API(3), DIAGNOSTICS(3), SYNC(3);
@@ -766,10 +767,15 @@ public final class YanmoActivity extends ComponentActivity {
         openPage(Screen.DICTIONARY, "词库", this::showHome,
                 header -> button(header, "添加词条", true, () -> showTerm(null)));
         EditText search = field(page, "搜索词条", dictionaryQuery, InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        LinearLayout filters = horizontal(page);
+        HorizontalScrollView filterScroll = add(new HorizontalScrollView(this));
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout filters = new LinearLayout(this);
+        filters.setOrientation(LinearLayout.HORIZONTAL);
+        filters.setGravity(Gravity.CENTER_VERTICAL);
+        filterScroll.addView(filters);
         LinearLayout results = vertical();
         page.addView(results);
-        paragraph("词条按听写命中次数和最近命中排序，用于本地识别。启用文字整理时，相关词条也会发送到你配置的文字 API。", colors.secondary);
+        paragraph("词条按听写命中次数和最近命中排序，作为热词传入本地语音识别。", colors.secondary);
         addParagraph(results, "正在读取词库…", colors.secondary);
         load(() -> Lexicon.list(this), entries -> {
             dictionaryQuery = search.getText().toString();
@@ -847,6 +853,7 @@ public final class YanmoActivity extends ComponentActivity {
         heading(page, "分类", 20);
         RadioGroup groups = add(new RadioGroup(this));
         groups.setOrientation(LinearLayout.VERTICAL);
+        String current = Lexicon.normalizeGroup(entry == null ? dictionaryGroup : entry.group);
         for (String group : TERM_GROUPS) {
             RadioButton selection = new RadioButton(this);
             selection.setId(View.generateViewId());
@@ -856,15 +863,17 @@ public final class YanmoActivity extends ComponentActivity {
             selection.setMinHeight(dp(48));
             selection.setButtonTintList(colors.toggleTint());
             groups.addView(selection);
-            String current = entry == null ? dictionaryGroup : entry.group;
-            if (group.equals(current == null ? Lexicon.GLOBAL : current)) groups.check(selection.getId());
+            if (group.equals(current)) groups.check(selection.getId());
         }
         TextView error = paragraph("", colors.warning);
         error.setVisibility(View.GONE);
         Button save = button("保存词条", true, null);
         save.setOnClickListener(view -> {
             String value = term.getText().toString();
-            String group = (String) groups.findViewById(groups.getCheckedRadioButtonId()).getTag();
+            int checkedId = groups.getCheckedRadioButtonId();
+            View checked = checkedId != -1 ? groups.findViewById(checkedId) : null;
+            String group = checked != null && checked.getTag() instanceof String
+                    ? (String) checked.getTag() : Lexicon.GLOBAL;
             String id = entry == null ? null : entry.id;
             save.setEnabled(false);
             load(() -> {

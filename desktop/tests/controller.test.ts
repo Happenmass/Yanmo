@@ -1578,3 +1578,85 @@ test('流式录音 record.finish 跳过全量 WAV 回传，仍通过 taskId 归�
     await close();
   }
 });
+
+test('非流式录音即使存在 transcribeSegment 也直接传 includeWav: true 且不触发 audio.fetch', async () => {
+  const wav = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), Buffer.alloc(24, 1)]);
+  const { controller, native, inference, close } = fixture(false, true);
+  try {
+    const baseCall = native.call.bind(native);
+    native.call = async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === 'record.finish') {
+        native.calls.push(command);
+        native.arguments.push({ command, args });
+        return { audioBase64: wav.toString('base64'), seconds: 1.5, emittedSegments: 0 };
+      }
+      return baseCall(command, args);
+    };
+
+    inference.mode = 'acpm';
+    inference.transcribeSegment = async () => ({ text: 'unused', engine: 'qwen3-asr-1.7b', language: 'Chinese', languageSource: 'detected' });
+    inference.run = async (request, audio, emit) => {
+      inference.requests.push(request);
+      assert.ok(Buffer.isBuffer(audio), '非流式路径应直接获得 record.finish 内联 WAV Buffer');
+      emit({ task_id: request.task_id, event: 'result', text: '非流式正文。', processed: true });
+    };
+
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    await controller.finishRecording();
+
+    const finishArgs = native.arguments.find(entry => entry.command === 'record.finish')!.args;
+    assert.equal(finishArgs.includeWav, true);
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 0);
+    assert.equal(controller.state.draft, '非流式正文。');
+  } finally {
+    await close();
+  }
+});
+
+test('切换选中文稿或开始新录音后，flush 旧文稿草稿仍持久保存且不污染当前草稿', async () => {
+  const { controller, directory, close } = fixture(false, true);
+  try {
+    const msA = {
+      id: 'ms-old-flush',
+      date: 100,
+      original: '原始甲',
+      text: '初始甲',
+      seconds: 2,
+      application: 'Notes',
+      polished: true,
+    };
+    const msB = {
+      id: 'ms-new-active',
+      date: 200,
+      original: '原始乙',
+      text: '当前乙',
+      seconds: 3,
+      application: 'Notes',
+      polished: true,
+    };
+    controller.store.library.manuscripts.push(msA, msB);
+    controller.store.persist();
+    controller.reloadLibraryFromStore();
+
+    controller.select('ms-new-active');
+    assert.equal(controller.state.selectedID, 'ms-new-active');
+    assert.equal(controller.state.draft, '当前乙');
+
+    controller.updateDraft('ms-old-flush', '失焦后延迟保存的甲');
+    assert.equal(controller.state.selectedID, 'ms-new-active');
+    assert.equal(controller.state.draft, '当前乙');
+    assert.equal(controller.store.library.manuscripts.find(m => m.id === 'ms-old-flush')?.text, '失焦后延迟保存的甲');
+    assert.equal(controller.store.library.manuscripts.find(m => m.id === 'ms-old-flush')?.userEdited, true);
+
+    const reopened = new LibraryStore(directory, defaultSettings());
+    try {
+      const persisted = reopened.library.manuscripts.find(m => m.id === 'ms-old-flush');
+      assert.equal(persisted?.text, '失焦后延迟保存的甲');
+      assert.equal(persisted?.userEdited, true);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    await close();
+  }
+});

@@ -560,9 +560,11 @@ public enum AudioArchiver {
 
     /// Normalize an in-memory RIFF/WAVE buffer into 16 kHz mono 16-bit FLAC without writing a source WAV to disk.
     public static func encodeFLAC(wavData: Data) throws -> Data {
+        let base = wavData.startIndex
+        let end = wavData.endIndex
         guard wavData.count >= 12,
-              String(data: wavData.subdata(in: 0..<4), encoding: .ascii) == "RIFF",
-              String(data: wavData.subdata(in: 8..<12), encoding: .ascii) == "WAVE" else {
+              String(data: wavData[base..<(base + 4)], encoding: .ascii) == "RIFF",
+              String(data: wavData[(base + 8)..<(base + 12)], encoding: .ascii) == "WAVE" else {
             throw EngineError(message: "音频格式无法读取。")
         }
         func u16(_ offset: Int) -> UInt16 {
@@ -573,18 +575,18 @@ public enum AudioArchiver {
                 | (UInt32(wavData[offset + 2]) << 16) | (UInt32(wavData[offset + 3]) << 24)
         }
 
-        var offset = 12
+        var offset = base + 12
         var formatTag: UInt16 = 0
         var channels = 0
         var sampleRate = 0
         var bitsPerSample = 0
         var dataRange: Range<Int>?
 
-        while offset + 8 <= wavData.count {
-            let chunkId = String(data: wavData.subdata(in: offset..<(offset + 4)), encoding: .ascii)
+        while offset + 8 <= end {
+            let chunkId = String(data: wavData[offset..<(offset + 4)], encoding: .ascii)
             let chunkSize = Int(u32(offset + 4))
             let bodyStart = offset + 8
-            let bodyEnd = min(wavData.count, bodyStart + chunkSize)
+            let bodyEnd = min(end, bodyStart + chunkSize)
             if chunkId == "fmt ", bodyEnd - bodyStart >= 16 {
                 formatTag = u16(bodyStart)
                 channels = Int(u16(bodyStart + 2))

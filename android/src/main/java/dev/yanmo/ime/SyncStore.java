@@ -557,8 +557,10 @@ final class SyncStore {
                                 final SyncModels.LexiconRecord mergedEntry = outcome.entry;
                                 final String targetId = existingTerm != null ? existingTerm.id : mergedEntry.id;
                                 final String mergedKey = SyncCrypto.normalizeTermKey(mergedEntry.term);
+                                final String mergedGroup = SyncCrypto.normalizeTermGroup(mergedEntry.group);
                                 mutableLexicon.removeIf(e -> e.id.equals(targetId)
-                                        || SyncCrypto.normalizeTermKey(e.term).equals(mergedKey));
+                                        || (SyncCrypto.normalizeTermGroup(e.group).equals(mergedGroup)
+                                                && SyncCrypto.normalizeTermKey(e.term).equals(mergedKey)));
                                 mutableLexicon.add(new Lexicon.Entry(
                                         targetId, mergedEntry.term, mergedEntry.hint, mergedEntry.aliases,
                                         mergedEntry.group, mergedEntry.matchCount,

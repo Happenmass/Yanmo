@@ -253,7 +253,7 @@ export class DictationSession {
   }
 
   async finalizeRecording(canStreamFinish: boolean, secondsElapsed: number, onRecordFinishDispatched?: () => void): Promise<void> {
-    const streamingActive = Boolean(this.previewEnabled || this.emittedSegments > 0 || this.inference.transcribeSegment);
+    const streamingActive = Boolean(this.previewEnabled || this.emittedSegments > 0);
     const includeWav = !streamingActive;
     const keepForArchive = Boolean(this.settings.keepHistory || streamingActive);
     const finishPromise = this.native.call<FinishedRecording>('record.finish', {

@@ -15,7 +15,10 @@ const api: DesktopAPI = {
   mainState: () => ipcRenderer.invoke('yanmo:mainState'),
   library: () => ipcRenderer.invoke('yanmo:library'),
   overlayState: () => ipcRenderer.invoke('yanmo:overlayState').then(value => {
-    if (value) overlaySnapshot = value as OverlayWindowState;
+    const next = value as OverlayWindowState | null;
+    if (next && (!overlaySnapshot || next.seq >= overlaySnapshot.seq)) {
+      overlaySnapshot = next;
+    }
     return value;
   }),
   translationState: () => ipcRenderer.invoke('yanmo:translationState'),
@@ -34,7 +37,9 @@ const api: DesktopAPI = {
   },
   subscribeOverlay(listener) {
     const handler = (_event: Electron.IpcRendererEvent, value: OverlayWindowState) => {
-      overlaySnapshot = value;
+      if (!overlaySnapshot || value.seq >= overlaySnapshot.seq) {
+        overlaySnapshot = value;
+      }
       listener(value);
     };
     const meter = (_event: Electron.IpcRendererEvent, value: { level: number; seconds: number }) => {

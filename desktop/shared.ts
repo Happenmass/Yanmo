@@ -271,6 +271,7 @@ export function migrateSettings(legacy: Record<string, unknown>): Settings {
   return settings;
 }
 export type {
+  ActionArgs,
   ActionMap,
   ActionName,
   ActionResponse,

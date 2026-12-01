@@ -611,8 +611,18 @@ export function mergeManuscriptState(
   }
 
   const asrResults: ASRResult[] = Array.isArray(remote.payload.asr_results)
-    ? remote.payload.asr_results.filter(r => r && typeof r.engine_name === 'string' && typeof r.transcript === 'string')
+    ? remote.payload.asr_results
+        .filter(r => r && typeof r.engine_name === 'string' && typeof r.transcript === 'string')
+        .map(r => ({
+          engine_name: r.engine_name,
+          transcript: r.transcript,
+          ...(typeof r.language === 'string' || r.language === null ? { language: r.language } : {}),
+          ...(r.language_source === 'detected' || r.language_source === 'forced' || r.language_source === 'unknown'
+            ? { language_source: r.language_source }
+            : {}),
+        }))
     : [];
+  const rawEndedAt = remote.payload.recording_ended_at_ms;
   const manuscript: Manuscript = {
     id: remote.payload.id || remote.recordKey,
     date: Number(remote.payload.date),
@@ -625,7 +635,7 @@ export function mergeManuscriptState(
     ...(remote.payload.user_edited ? { userEdited: true } : {}),
     ...(typeof remote.payload.delivery_note === 'string' && remote.payload.delivery_note ? { deliveryNote: remote.payload.delivery_note } : {}),
     ...(typeof remote.payload.audio_warning === 'string' && remote.payload.audio_warning ? { audioWarning: remote.payload.audio_warning } : {}),
-    ...(typeof remote.payload.recording_ended_at_ms === 'number' ? { recordingEndedAtMs: remote.payload.recording_ended_at_ms } : {}),
+    ...(typeof rawEndedAt === 'number' && Number.isSafeInteger(rawEndedAt) && rawEndedAt > 0 ? { recordingEndedAtMs: rawEndedAt } : {}),
   };
 
   return {
@@ -885,7 +895,9 @@ export class SyncEngine {
 
       this.store.applyRemoteSyncTransaction(ctx => {
         const lexiconByRk = new Map<string, Term>();
+        const lexiconById = new Map<string, Term>();
         for (const t of this.store.library.lexicon) {
+          lexiconById.set(t.id, t);
           if (termKey(t.term)) lexiconByRk.set(computeLexiconRecordKey(space.keyMacKey, t.term, t.group), t);
         }
 
@@ -897,9 +909,11 @@ export class SyncEngine {
             if (change.collection === 'lexicon') {
               const existingSync = ctx.getSyncEntry('lexicon', change.record_key);
               const existingTerm = existingSync?.localId
-                ? this.store.library.lexicon.find(t => t.id === existingSync.localId)
+                ? lexiconById.get(existingSync.localId)
                 : lexiconByRk.get(change.record_key);
-              const localState = existingSync ? { entry: existingTerm, sync: existingSync } : null;
+              const localState = existingSync && (existingSync.deleted || existingTerm)
+                ? { entry: existingTerm, sync: existingSync }
+                : null;
               const outcome = mergeLexiconState(
                 localState,
                 {
@@ -918,6 +932,7 @@ export class SyncEngine {
                 if (outcome.deleted) {
                   if (existingTerm) {
                     ctx.upsertRemoteLexiconTerm(existingTerm, true, existingTerm.id);
+                    lexiconById.delete(existingTerm.id);
                     lexiconByRk.delete(change.record_key);
                   }
                 } else if (outcome.entry) {
@@ -926,6 +941,7 @@ export class SyncEngine {
                     outcome.syncEntry.localId = resolvedId;
                     outcome.entry = { ...outcome.entry, id: resolvedId };
                   }
+                  lexiconById.set(outcome.entry.id, outcome.entry);
                   lexiconByRk.set(change.record_key, outcome.entry);
                 }
               }

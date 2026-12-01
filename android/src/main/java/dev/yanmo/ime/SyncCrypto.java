@@ -361,13 +361,7 @@ final class SyncCrypto {
     }
 
     static String normalizeTermGroup(String group) {
-        if (group == null) return "global";
-        String trimmed = group.trim();
-        if ("ai_tools".equals(trimmed) || "code_editor".equals(trimmed) || "messaging".equals(trimmed)
-                || "email".equals(trimmed) || "document".equals(trimmed)) {
-            return trimmed;
-        }
-        return "global";
+        return Lexicon.normalizeGroup(group);
     }
 
     static String computeLexiconRecordKey(byte[] keyMacKey, String term, String group) throws GeneralSecurityException {

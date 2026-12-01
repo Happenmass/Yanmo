@@ -347,7 +347,7 @@ export class AcpmDiscoveryCache {
         path: runtimePath,
         mtimeMs: stat.mtimeMs,
         size: stat.size,
-        lastPidCheckMs: now,
+        lastPidCheckMs: verifyAlive ? now : 0,
         info,
       };
     } catch {

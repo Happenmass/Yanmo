@@ -328,7 +328,7 @@ final class Bridge {
                 let includeWav = (args["includeWav"] as? Bool) ?? true
                 let keepForArchive = (args["keepForArchive"] as? Bool) ?? true
                 let recording = try recorder.finishWAV()
-                lastRecording = (includeWav || keepForArchive) ? (recordingID, recording.data) : nil
+                lastRecording = keepForArchive ? (recordingID, recording.data) : nil
                 var finishResult: [String: Any] = [
                     "seconds": recording.seconds,
                     "emittedSegments": recording.emittedSegments,

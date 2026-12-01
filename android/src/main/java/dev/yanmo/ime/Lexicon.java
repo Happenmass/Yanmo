@@ -26,6 +26,7 @@ final class Lexicon {
     static final String MESSAGING = "messaging";
     static final String EMAIL = "email";
     static final String DOCUMENT = "document";
+    static final String[] ALL_GROUPS = {GLOBAL, AI_TOOLS, CODE_EDITOR, MESSAGING, EMAIL, DOCUMENT};
 
     static final int ASR_LIMIT = 64;
     private static final Set<String> AI_APPS = new HashSet<>(java.util.Arrays.asList(
@@ -84,6 +85,16 @@ final class Lexicon {
                 || MESSAGING.equals(group) || EMAIL.equals(group) || DOCUMENT.equals(group);
     }
 
+    static String normalizeGroup(String group) {
+        if (group == null) return GLOBAL;
+        String trimmed = group.trim();
+        return isValidGroup(trimmed) ? trimmed : GLOBAL;
+    }
+
+    static String dedupKey(String group, String term) {
+        return normalizeGroup(group) + "\0" + termKey(term);
+    }
+
     static String groupLabel(String group) {
         if (AI_TOOLS.equals(group)) return "AI 工具";
         if (CODE_EDITOR.equals(group)) return "代码编辑器";
@@ -132,11 +143,12 @@ final class Lexicon {
         String key = termKey(term);
         if (key.isEmpty()) throw new IOException("请输入词条。");
         if (!isValidGroup(group)) throw new IOException("请选择词条分类。");
+        String targetDedup = dedupKey(group, term);
         List<Entry> entries = list(context);
         Entry existing = null;
         for (Entry entry : entries) {
             if (entry.id.equals(id)) existing = entry;
-            else if (key.equals(termKey(entry.term))) throw new IOException("词库里已有这个词条。");
+            else if (targetDedup.equals(dedupKey(entry.group, entry.term))) throw new IOException("词库里已有这个词条。");
         }
         if (id != null && existing == null) throw new IOException("这个词条已不存在。");
         entries.removeIf(entry -> entry.id.equals(id));
@@ -234,15 +246,16 @@ final class Lexicon {
 
     static synchronized List<String> learn(Context context, List<String> terms, String group) throws IOException {
         if (terms.isEmpty()) return Collections.emptyList();
+        String targetGroup = normalizeGroup(group);
         List<Entry> entries = list(context);
         Set<String> seen = new HashSet<>();
-        for (Entry entry : entries) seen.add(termKey(entry.term));
+        for (Entry entry : entries) seen.add(dedupKey(entry.group, entry.term));
         List<String> added = new ArrayList<>();
         List<Entry> addedEntries = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (String term : terms) {
-            if (seen.add(termKey(term))) {
-                Entry created = new Entry(UUID.randomUUID().toString(), term, "", Collections.emptyList(), group, 0, 0, now);
+            if (seen.add(dedupKey(targetGroup, term))) {
+                Entry created = new Entry(UUID.randomUUID().toString(), term, "", Collections.emptyList(), targetGroup, 0, 0, now);
                 entries.add(created);
                 addedEntries.add(created);
                 added.add(term);

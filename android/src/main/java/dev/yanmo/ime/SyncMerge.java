@@ -227,11 +227,7 @@ final class SyncMerge {
     private static String normalizeOptionalGroup(Object raw) {
         if (!(raw instanceof String)) return null;
         String s = ((String) raw).trim();
-        if ("global".equals(s) || "ai_tools".equals(s) || "code_editor".equals(s)
-                || "messaging".equals(s) || "email".equals(s) || "document".equals(s)) {
-            return s;
-        }
-        return null;
+        return Lexicon.isValidGroup(s) ? s : null;
     }
 
     private static List<String> stringListFromJson(JSONArray arr) {

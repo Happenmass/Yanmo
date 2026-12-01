@@ -1,5 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import {
+  type ActionArgs,
+  type ActionMap,
   type ActionName,
   type ActionResponse,
   type Language,
@@ -13,11 +15,9 @@ import {
 
 export function api<K extends ActionName>(
   action: K,
-  args?: unknown,
-): Promise<ActionResponse<unknown>>;
-export function api(action: string, args?: unknown): Promise<ActionResponse<unknown>>;
-export function api(action: string, args?: unknown) {
-  return window.yanmo.invoke(action, args) as Promise<ActionResponse<unknown>>;
+  ...args: ActionArgs<K>
+): Promise<ActionResponse<ActionMap[K]['result']>> {
+  return window.yanmo.invoke(action, ...args);
 }
 
 const logoURL = new URL('../../../docs/design/logo-v2.png', import.meta.url).href;

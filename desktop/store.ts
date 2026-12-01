@@ -986,6 +986,7 @@ export class LibraryStore {
             db.prepare('DELETE FROM manuscripts WHERE id = ?').run(item.id);
             return;
           }
+          validateManuscript(item);
           db.prepare(`
             INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
             VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -1058,21 +1059,10 @@ export class LibraryStore {
           return targetId;
         },
         markHubAcked: (hubInstanceId, collection, recordKey, versionHlc) => {
-          db.prepare(`
-            INSERT INTO sync_hub_acked (hub_instance_id, collection, record_key, acked_hlc)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(hub_instance_id, collection, record_key) DO UPDATE SET
-              acked_hlc = CASE WHEN excluded.acked_hlc > sync_hub_acked.acked_hlc THEN excluded.acked_hlc ELSE sync_hub_acked.acked_hlc END
-          `).run(hubInstanceId, collection, recordKey, versionHlc);
+          this.sync.markHubAckedInTx(db, hubInstanceId, collection, recordKey, versionHlc);
         },
         setHubCursor: (hubInstanceId, seq, syncedAtMs) => {
-          db.prepare(`
-            INSERT INTO sync_hub_cursors (hub_instance_id, last_pulled_seq, last_sync_at_ms)
-            VALUES (?, ?, ?)
-            ON CONFLICT(hub_instance_id) DO UPDATE SET
-              last_pulled_seq = excluded.last_pulled_seq,
-              last_sync_at_ms = excluded.last_sync_at_ms
-          `).run(hubInstanceId, Math.max(0, Math.floor(seq)), syncedAtMs);
+          this.sync.setHubCursorInTx(db, hubInstanceId, seq, syncedAtMs);
         },
       };
 

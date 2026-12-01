@@ -537,19 +537,22 @@ export class SyncMetadataStore {
     });
   }
 
+  markHubAckedInTx(db: DatabaseSync, hubInstanceId: string, collection: SyncCollection, recordKey: string, versionHlc: string): void {
+    db.prepare(`
+      INSERT INTO sync_hub_acked (hub_instance_id, collection, record_key, acked_hlc)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(hub_instance_id, collection, record_key) DO UPDATE SET
+        acked_hlc = CASE WHEN excluded.acked_hlc > sync_hub_acked.acked_hlc THEN excluded.acked_hlc ELSE sync_hub_acked.acked_hlc END
+    `).run(hubInstanceId, collection, recordKey, versionHlc);
+  }
+
   markHubAcked(hubInstanceId: string, acks: { collection: SyncCollection; recordKey: string; versionHlc: string }[]): void {
     if (!acks.length) return;
     const db = this.requireDb();
     db.exec('BEGIN IMMEDIATE');
     try {
-      const stmt = db.prepare(`
-        INSERT INTO sync_hub_acked (hub_instance_id, collection, record_key, acked_hlc)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(hub_instance_id, collection, record_key) DO UPDATE SET
-          acked_hlc = CASE WHEN excluded.acked_hlc > sync_hub_acked.acked_hlc THEN excluded.acked_hlc ELSE sync_hub_acked.acked_hlc END
-      `);
       for (const item of acks) {
-        stmt.run(hubInstanceId, item.collection, item.recordKey, item.versionHlc);
+        this.markHubAckedInTx(db, hubInstanceId, item.collection, item.recordKey, item.versionHlc);
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -558,14 +561,18 @@ export class SyncMetadataStore {
     }
   }
 
-  setHubCursor(hubInstanceId: string, seq: number, syncedAtMs: number): void {
-    this.requireDb().prepare(`
+  setHubCursorInTx(db: DatabaseSync, hubInstanceId: string, seq: number, syncedAtMs: number): void {
+    db.prepare(`
       INSERT INTO sync_hub_cursors (hub_instance_id, last_pulled_seq, last_sync_at_ms)
       VALUES (?, ?, ?)
       ON CONFLICT(hub_instance_id) DO UPDATE SET
         last_pulled_seq = excluded.last_pulled_seq,
         last_sync_at_ms = excluded.last_sync_at_ms
     `).run(hubInstanceId, Math.max(0, Math.floor(seq)), syncedAtMs);
+  }
+
+  setHubCursor(hubInstanceId: string, seq: number, syncedAtMs: number): void {
+    this.setHubCursorInTx(this.requireDb(), hubInstanceId, seq, syncedAtMs);
   }
 
   gcExpiredTombstones(maxAgeMs = 90 * 86_400 * 1000, nowMs = this.nowSyncMs()): number {

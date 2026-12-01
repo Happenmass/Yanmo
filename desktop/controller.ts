@@ -992,7 +992,22 @@ export class Controller extends EventEmitter {
   }
 
   updateDraft(id: string | null, text: string) {
-    if (busy(this.state.stage) || id !== this.state.selectedID || typeof text !== 'string') return;
+    if (typeof text !== 'string') return;
+    if (id !== this.state.selectedID) {
+      if (!id || id === this.task?.manuscriptID) return;
+      if (this.checkRemoteSyncConflict()) return;
+      if (!this.store.library.manuscripts.some(item => item.id === id)) return;
+      try {
+        this.store.updateManuscriptText(id, text, { userEdited: true });
+        this.state.library = this.store.library;
+        this.remoteRevision = this.store.remoteRevision;
+      } catch {
+        this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+      }
+      this.changed();
+      return;
+    }
+    if (busy(this.state.stage)) return;
     if (this.checkRemoteSyncConflict()) return;
     if (text !== this.state.draft) this.userEdited = true;
     this.state.draft = text;

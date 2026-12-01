@@ -26,12 +26,23 @@ function MainWindow() {
 
   useEffect(() => {
     let alive = true;
-    const offMain = window.yanmo.subscribeMain(value => { if (alive) setState(value); });
-    const offLibrary = window.yanmo.subscribeLibrary(snapshot => { if (alive) setLibrary(snapshot.library); });
+    let latestSeq = -1;
+    let latestLibVersion = -1;
+    const applyMain = (value: MainWindowState | null) => {
+      if (!alive || !value || value.seq < latestSeq) return;
+      latestSeq = value.seq;
+      setState(value);
+    };
+    const applyLibrary = (snapshot: { version: number; library: Library } | null) => {
+      if (!alive || !snapshot || snapshot.version < latestLibVersion) return;
+      latestLibVersion = snapshot.version;
+      setLibrary(snapshot.library);
+    };
+    const offMain = window.yanmo.subscribeMain(applyMain);
+    const offLibrary = window.yanmo.subscribeLibrary(applyLibrary);
     void Promise.all([window.yanmo.mainState(), window.yanmo.library()]).then(([nextState, nextLibrary]) => {
-      if (!alive) return;
-      if (nextState) setState(nextState);
-      if (nextLibrary) setLibrary(nextLibrary.library);
+      applyMain(nextState);
+      applyLibrary(nextLibrary);
     });
     const visibility = () => { document.body.dataset.hidden = String(document.hidden); };
     document.addEventListener('visibilitychange', visibility);

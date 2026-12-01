@@ -2,7 +2,7 @@ import type { Action, Destination, NativeStatus, Shortcut } from './shared';
 
 export interface ShortcutBindingPayload {
   action: Action;
-  shortcuts: Shortcut[];
+  shortcut: Shortcut;
 }
 
 export interface ScreenRecordingGuideRect {
@@ -42,7 +42,7 @@ export interface BridgeCommandMap {
   configure: { args: { bindings: ShortcutBindingPayload[]; readContext: boolean }; result: NativeStatus };
   captureShortcut: { args: { enabled: boolean }; result: { ok?: boolean } | undefined };
   active: { args: { value: boolean }; result: { ok?: boolean } | undefined };
-  capture: { args: { applicationBundleID?: string }; result: Destination };
+  capture: { args: { applicationBundleID?: string; readContext?: boolean }; result: Destination };
   release: { args: { destinationId: string }; result: { ok?: boolean } | undefined };
   selection: { args: { destinationId: string }; result: { text: string } };
   'correction.stop': { args: Record<string, never>; result: { ok?: boolean } | undefined };

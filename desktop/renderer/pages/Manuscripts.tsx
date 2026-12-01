@@ -68,13 +68,13 @@ export function Manuscripts({ state, library }: { state: MainWindowState; librar
   const items = library.manuscripts.filter(item => item.text.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   const selected = library.manuscripts.find(item => item.id === state.selectedID);
   const note = selected?.deliveryNote;
-  const hasDraft = Boolean(localDraft || state.draft);
+  const hasEditor = Boolean(selected || localDraft || state.draft);
 
   return (
     <section className="manuscripts">
       <div className="section-heading">
         <h2>每一笔，都在这里。</h2>
-        <button className="button primary" disabled={disabled} onClick={() => void api('import')}>导入音频</button>
+        <button className="button primary" disabled={disabled} onClick={() => void flushDraft().then(() => api('import'))}>导入音频</button>
       </div>
       <div className="manuscript-columns">
         <aside className="manuscript-list">
@@ -107,7 +107,7 @@ export function Manuscripts({ state, library }: { state: MainWindowState; librar
           <header><h3>{state.selectedID ? '文稿正文' : '当前文稿'}</h3><span>{count(localDraft)} 字</span></header>
           {note && <p className={'delivery-note ' + (note.startsWith('未') ? 'red' : '')}>{note}</p>}
           {selected?.audioWarning && <p className="delivery-note red">{selected.audioWarning}</p>}
-          {hasDraft ? (
+          {hasEditor ? (
             <textarea
               className="ink-in"
               key={state.selectedID}
@@ -121,7 +121,7 @@ export function Manuscripts({ state, library }: { state: MainWindowState; librar
             <div className="empty-state"><p>把刚才的想法，写下来。</p></div>
           )}
           {selected && <ManuscriptAttachments key={'attachments:' + selected.id} id={selected.id} />}
-          {hasDraft && <>
+          {hasEditor && <>
             <details className="original"><summary>识别原文</summary><p>{state.original}</p></details>
             <div className="editor-actions">
               <button className="button primary" onClick={() => void flushDraft().then(() => api('copyDraft'))}>复制正文</button>

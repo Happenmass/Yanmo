@@ -164,11 +164,23 @@ public final class AndroidContractsCheck {
         System.out.println("PASS: android contracts/correction-diff-cases.json (" + checked + " span cases)");
     }
 
+    private static void checkLexiconGroupContract() {
+        if (Lexicon.ALL_GROUPS.length != 6) {
+            throw new AssertionError("expected 6 canonical lexicon groups, got " + Lexicon.ALL_GROUPS.length);
+        }
+        String globalKey = Lexicon.dedupKey("global", "言墨");
+        String messagingKey = Lexicon.dedupKey("messaging", "言墨");
+        if (globalKey.equals(messagingKey)) {
+            throw new AssertionError("expected per-group lexicon dedupKey to distinguish global and messaging");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Path contractsDir = Path.of(args.length > 0 ? args[0] : "contracts");
         checkAppCategories(contractsDir);
         checkVadParams(contractsDir);
         checkSyncVectors(contractsDir);
         checkCorrectionDiffSubset(contractsDir);
+        checkLexiconGroupContract();
     }
 }

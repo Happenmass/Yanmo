@@ -135,19 +135,22 @@ function hideOverlay() {
   if (overlayHide || !overlay.isVisible()) return;
   overlayHide = setTimeout(() => { overlayHide = undefined; if (!overlay.isDestroyed()) overlay.hide(); }, 170);
 }
+let stateSeq = 0;
 let lastMainJson = '';
 let pushedLibraryVersion = -1;
 let lastOverlayJson = '';
 let lastTranslationJson = '';
 function broadcast(state: AppState) {
   if (quitting || !controller) return;
+  stateSeq += 1;
+  const seq = stateSeq;
   if (mainWindow && !mainWindow.isDestroyed()) {
     const libraryVersion = controller.store.libraryVersion;
-    const mainSlice = toMainWindowState(state, libraryVersion);
-    const mainJson = JSON.stringify(mainSlice);
+    const mainBody = toMainWindowState(state, libraryVersion, 0);
+    const mainJson = JSON.stringify(mainBody);
     if (mainJson !== lastMainJson) {
       lastMainJson = mainJson;
-      mainWindow.webContents.send('yanmo:mainState', mainSlice);
+      mainWindow.webContents.send('yanmo:mainState', { ...mainBody, seq });
     }
     if (libraryVersion !== pushedLibraryVersion) {
       pushedLibraryVersion = libraryVersion;
@@ -155,20 +158,20 @@ function broadcast(state: AppState) {
     }
   }
   if (overlay && !overlay.isDestroyed()) {
-    const overlaySlice = toOverlayWindowState(state);
-    const overlayJson = JSON.stringify(overlaySlice);
+    const overlayBody = toOverlayWindowState(state, 0);
+    const overlayJson = JSON.stringify(overlayBody);
     if (overlayJson !== lastOverlayJson) {
       lastOverlayJson = overlayJson;
-      overlay.webContents.send('yanmo:overlayState', overlaySlice);
+      overlay.webContents.send('yanmo:overlayState', { ...overlayBody, seq });
     }
     if (state.learnedTerms?.length || (state.overlayVisible && state.stage !== 'idle')) showOverlay(); else hideOverlay();
   }
   if (translation && !translation.isDestroyed()) {
-    const translationSlice = toTranslationWindowState(state);
-    const translationJson = JSON.stringify(translationSlice);
+    const translationBody = toTranslationWindowState(state, 0);
+    const translationJson = JSON.stringify(translationBody);
     if (translationJson !== lastTranslationJson) {
       lastTranslationJson = translationJson;
-      translation.webContents.send('yanmo:translationState', translationSlice);
+      translation.webContents.send('yanmo:translationState', { ...translationBody, seq });
     }
   }
   if (initialized) updateTray();
@@ -368,13 +371,18 @@ async function saveAcpm(value: any) {
     vadEnabled: value.vadEnabled,
   };
   if (nextAcpm.remoteBaseURL) checkAcpmURL(nextAcpm.remoteBaseURL);
-  if (value.token?.trim()) {
+  const acpmSettingsUnchanged = JSON.stringify(nextAcpm) === JSON.stringify(controller.state.settings.acpm);
+  const tokenUpdated = Boolean(value.token?.trim());
+  if (tokenUpdated) {
     const keys = { ...readStoredKeys(), acpm: value.token.trim() };
     writeStoredKeys(keys);
     controller.setAcpmToken(value.token.trim());
   }
   await controller.updateSettings({ acpm: nextAcpm });
   controller.notice(nextAcpm.mode === 'remote' ? '已保存远程 AcpmRuntime 连接配置。' : '已切换为本机 AcpmRuntime 自动发现。');
+  if (tokenUpdated && acpmSettingsUnchanged && nextAcpm.mode === 'remote') {
+    await controller.checkModels();
+  }
 }
 const routeAction = createIpcRouter({
   getController: () => controller,
@@ -415,7 +423,7 @@ const routeAction = createIpcRouter({
 ipcMain.handle('yanmo:state', event => { authorize(event.sender.id, event.senderFrame?.url); return controller?.state ?? null; });
 ipcMain.handle('yanmo:mainState', event => {
   authorize(event.sender.id, event.senderFrame?.url);
-  return controller ? toMainWindowState(controller.state, controller.store.libraryVersion) : null;
+  return controller ? toMainWindowState(controller.state, controller.store.libraryVersion, stateSeq) : null;
 });
 ipcMain.handle('yanmo:library', event => {
   authorize(event.sender.id, event.senderFrame?.url);
@@ -425,11 +433,11 @@ ipcMain.handle('yanmo:library', event => {
 });
 ipcMain.handle('yanmo:overlayState', event => {
   authorize(event.sender.id, event.senderFrame?.url);
-  return controller ? toOverlayWindowState(controller.state) : null;
+  return controller ? toOverlayWindowState(controller.state, stateSeq) : null;
 });
 ipcMain.handle('yanmo:translationState', event => {
   authorize(event.sender.id, event.senderFrame?.url);
-  return controller ? toTranslationWindowState(controller.state) : null;
+  return controller ? toTranslationWindowState(controller.state, stateSeq) : null;
 });
 ipcMain.handle('yanmo:manuscriptAttachments', async (event, id: unknown) => {
   if (event.sender !== mainWindow.webContents || event.senderFrame?.url !== indexURL || typeof id !== 'string') {

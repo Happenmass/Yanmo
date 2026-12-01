@@ -11,11 +11,17 @@ export function TranslationWindow() {
 
   useEffect(() => {
     let alive = true;
+    let latestSeq = -1;
+    const applyTranslation = (value: TranslationWindowState | null) => {
+      if (!alive || !value || value.seq < latestSeq) return;
+      latestSeq = value.seq;
+      setState(value);
+    };
     const visibility = () => { document.body.dataset.hidden = String(document.hidden); };
     document.addEventListener('visibilitychange', visibility);
     visibility();
-    const off = window.yanmo.subscribeTranslation(value => { if (alive) setState(value); });
-    void window.yanmo.translationState().then(value => { if (alive && value) setState(value); });
+    const off = window.yanmo.subscribeTranslation(applyTranslation);
+    void window.yanmo.translationState().then(applyTranslation);
     return () => {
       alive = false;
       off();

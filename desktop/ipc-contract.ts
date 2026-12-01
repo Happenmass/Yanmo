@@ -29,6 +29,7 @@ export interface SyncDiscoverKnownHubsResult {
 }
 
 export interface MainWindowState {
+  seq: number;
   update?: { version: string; busy: boolean; message: string };
   screenRecording?: boolean;
   learnedTerms?: string[];
@@ -63,6 +64,7 @@ export interface LibrarySnapshot {
 }
 
 export interface OverlayWindowState {
+  seq: number;
   stage: Stage;
   action: Action;
   seconds: number;
@@ -77,6 +79,7 @@ export interface OverlayWindowState {
 }
 
 export interface TranslationWindowState {
+  seq: number;
   translation: Translation;
   textCapability: CapabilitySource;
 }
@@ -151,14 +154,18 @@ export interface ActionMap {
     args: { deviceId: string; hubId?: string; deviceName?: string; scopes?: ('inference' | 'yanmo.sync')[] };
     result: AcpmPairedDeviceDTO;
   };
-  syncRevokeDevice: { args: { deviceId: string; hubId?: string }; result: AcpmPairedDeviceDTO };
+  syncRevokeDevice: { args: { deviceId: string; hubId?: string }; result: { device_id: string; revoked_at_ms: number } };
 }
 
 export type ActionName = keyof ActionMap;
+export type ActionArgs<K extends ActionName> = undefined extends ActionMap[K]['args']
+  ? (ActionMap[K]['args'] extends undefined ? [] : [args?: Exclude<ActionMap[K]['args'], undefined>])
+  : [args: ActionMap[K]['args']];
 export type ActionResponse<T = unknown> = { ok: true; data?: T } | { ok: false; error: string };
 
-export function toMainWindowState(state: AppState, libraryVersion: number): MainWindowState {
+export function toMainWindowState(state: AppState, libraryVersion: number, seq = 0): MainWindowState {
   return {
+    seq,
     ...(state.update !== undefined ? { update: state.update } : {}),
     ...(state.screenRecording !== undefined ? { screenRecording: state.screenRecording } : {}),
     ...(state.learnedTerms !== undefined ? { learnedTerms: state.learnedTerms } : {}),
@@ -188,8 +195,9 @@ export function toMainWindowState(state: AppState, libraryVersion: number): Main
   };
 }
 
-export function toOverlayWindowState(state: AppState): OverlayWindowState {
+export function toOverlayWindowState(state: AppState, seq = 0): OverlayWindowState {
   return {
+    seq,
     stage: state.stage,
     action: state.action,
     seconds: state.seconds,
@@ -204,8 +212,9 @@ export function toOverlayWindowState(state: AppState): OverlayWindowState {
   };
 }
 
-export function toTranslationWindowState(state: AppState): TranslationWindowState {
+export function toTranslationWindowState(state: AppState, seq = 0): TranslationWindowState {
   return {
+    seq,
     translation: state.translation,
     textCapability: state.runtime.capabilities.text,
   };
@@ -219,10 +228,7 @@ export interface DesktopAPI {
   translationState(): Promise<TranslationWindowState>;
   dailyUsage(day: string): Promise<DailyUsage>;
   manuscriptAttachments(id: string): Promise<ManuscriptAttachments>;
-  invoke<K extends ActionName>(
-    action: K,
-    ...args: ActionMap[K]['args'] extends undefined ? [] : [ActionMap[K]['args']]
-  ): Promise<ActionResponse<ActionMap[K]['result']>>;
+  invoke<K extends ActionName>(action: K, ...args: ActionArgs<K>): Promise<ActionResponse<ActionMap[K]['result']>>;
   invoke(action: string, args?: unknown): Promise<ActionResponse<unknown>>;
   subscribeMain(listener: (state: MainWindowState) => void): () => void;
   subscribeLibrary(listener: (snapshot: LibrarySnapshot) => void): () => void;

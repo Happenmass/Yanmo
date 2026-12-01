@@ -92,11 +92,17 @@ export function OverlayWindow() {
   useEffect(() => {
     document.body.classList.add('overlay-body');
     let alive = true;
+    let latestSeq = -1;
+    const applyOverlay = (value: OverlayWindowState | null) => {
+      if (!alive || !value || value.seq < latestSeq) return;
+      latestSeq = value.seq;
+      setState(value);
+    };
     const visibility = () => { document.body.dataset.hidden = String(document.hidden); };
     document.addEventListener('visibilitychange', visibility);
     visibility();
-    const off = window.yanmo.subscribeOverlay(value => { if (alive) setState(value); });
-    void window.yanmo.overlayState().then(value => { if (alive && value) setState(value); });
+    const off = window.yanmo.subscribeOverlay(applyOverlay);
+    void window.yanmo.overlayState().then(applyOverlay);
     return () => {
       alive = false;
       off();
