@@ -6,12 +6,14 @@
 
 > Yanmo supports Chinese, English, and mixed Chinese–English dictation on Apple Silicon Macs. Press **FN** to start and stop recording. By default, speech recognition, VAD, and text polishing/translation run locally via AcpmRuntime (`acpm-desktop`), with optional remote AcpmRuntime or OpenAI-compatible online API overrides.
 
+本仓库另含 [Android 输入法](android/README.md)，支持 CyIME 九键和 26 键。长按空格说话，松手后由本地语音 SDK 识别，再按用户配置整理上屏。
+
 ![主窗口](docs/design/main-window-v2.png)
 
 ## 下载安装
 
 - **Mac 桌面端**：从[下载页](https://happenmass.github.io/Yanmo/)或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest) 下载 `Yanmo-1.0.4-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」。要求 Apple Silicon、macOS 14+。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
-- **Android 输入法**：在 [android-v1.15.94-yanmo.22](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.22) 下载签名 APK（`arm64-v8a`，最低 Android 9），详情见 [言墨 Android 说明](android/README.md)。
+- **Android 输入法**：在 [android-v1.15.94-yanmo.23](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.23) 下载签名 APK（`arm64-v8a`，最低 Android 9），详情见 [言墨 Android 说明](android/README.md)。
 
 从 0.4.6 起（Android 从 `yanmo.19` 起），可在「设置 → 软件更新」或言墨菜单中检查更新。确认后，言墨会下载并校验 GitHub 安装包（Mac 校验证书与 SHA-256，Android 校验 SHA-256 与同发布签名），完整退出后替换或调起系统安装器完成更新。正式版和 Mac 原生录音桥接均使用团队 ID `299DDXTQH5` 的 Developer ID Application 身份签名，安装包的 SHA-256 见对应版本的 GitHub Release。
 
