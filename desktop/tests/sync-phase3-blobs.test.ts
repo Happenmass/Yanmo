@@ -97,7 +97,7 @@ test('大附件密文上传秒传去重、按需拉取缓存与 inference-only �
       polished: true,
     };
     mac.store.library.manuscripts.push(item);
-    mac.store.persist({ id: item.id, audioOpus: audioBytes, screenshotImage: screenshotBytes });
+    mac.store.persist({ id: item.id, audioData: audioBytes, screenshotImage: screenshotBytes });
 
     // 1. 启用 uploadBlobs 同步：上传密文并推元数据
     const syncRes = await mac.engine.syncWithHub(hub.hubInstanceId, undefined, { uploadBlobs: true });
@@ -176,7 +176,7 @@ test('大附件密文上传秒传去重、按需拉取缓存与 inference-only �
     await mac.engine.syncWithHub(hub.hubInstanceId);
     const hlcBeforeBlobUpload = mac.store.getSyncEntry('manuscript', item2.id)!.versionHlc;
 
-    mac.store.saveCachedAttachments(item2.id, { audioOpus: audioBytes });
+    mac.store.saveCachedAttachments(item2.id, { audioData: audioBytes });
     await mac.engine.uploadManuscriptBlobs(item2.id, hub.hubInstanceId);
     const hlcAfterBlobUpload = mac.store.getSyncEntry('manuscript', item2.id)!.versionHlc;
     assert.ok(hlcAfterBlobUpload > hlcBeforeBlobUpload);

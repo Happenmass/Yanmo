@@ -229,7 +229,7 @@ function Dictionary({ state }: { state: AppState }) {
   const [editing, setEditing] = useState<string>();
   const reset = () => { setTerm(''); setHint(''); setAliases(''); setGroup('global'); setEditing(undefined); };
   const edit = (item: Term) => {
-    setTerm(item.term); setHint(item.hint); setAliases((item.aliases || []).join('，'));
+    setTerm(item.term); setHint(item.hint ?? ''); setAliases((item.aliases || []).join('，'));
     setGroup(item.group ?? 'global'); setEditing(item.id);
   };
   const query = search.trim().toLocaleLowerCase();

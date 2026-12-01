@@ -56,7 +56,7 @@ test('首次迁移失败可重试；成功后备份 JSON，空库也不会再次
       store.library.manuscripts = []; store.persist();
     } finally { store.close(); }
     writeFileSync(source, original);
-    const empty = new LibraryStore(f.directory, defaultSettings(), source);
+    const empty = new LibraryStore(f.directory, defaultSettings());
     try { assert.equal(empty.library.manuscripts.length, 0); } finally { empty.close(); }
   } finally { f.close(); }
 });
@@ -69,7 +69,7 @@ test('文稿、音频与设置任一步失败整笔回滚，重试后一起提�
     store.library.manuscripts.push(manuscript('existing')); store.persist();
     db.exec("CREATE TRIGGER fail_settings BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END");
     const item = manuscript('new');
-    const audio = { id: item.id, audioOpus: Buffer.from('OggS-synthetic') };
+    const audio = { id: item.id, audioData: Buffer.from('OggS-synthetic') };
     store.library.manuscripts[0].text = '修改'; store.library.manuscripts.push(item);
     store.settings.voiceTarget = 'ja';
     assert.throws(() => store.persist(audio), /synthetic failure/);
@@ -78,13 +78,13 @@ test('文稿、音频与设置任一步失败整笔回滚，重试后一起提�
     assert.equal(store.library.manuscripts[1].hasAudio, undefined);
     db.exec('DROP TRIGGER fail_settings');
     store.persist(audio);
-    assert.deepEqual(store.getAudio(item.id), audio.audioOpus);
+    assert.deepEqual(store.getAudio(item.id), audio.audioData);
     assert.equal(store.library.manuscripts[1].hasAudio, true);
     // Editing text must preserve audio and must not rewrite unrelated rows/tables.
     db.exec("CREATE TRIGGER reject_unrelated BEFORE UPDATE ON manuscripts WHEN old.id = 'existing' BEGIN SELECT RAISE(ABORT, 'unrelated write'); END");
     db.exec("CREATE TRIGGER reject_settings BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'unrelated settings'); END");
     item.text = '只修改这一条'; store.persist();
-    assert.deepEqual(store.getAudio(item.id), audio.audioOpus);
+    assert.deepEqual(store.getAudio(item.id), audio.audioData);
   } finally { db.close(); store.close(); f.close(); }
 });
 
@@ -115,7 +115,7 @@ test('未发布的 v0 数据库也优先于 JSON，音频随升级保留', () =>
     const initial = new LibraryStore(f.directory, defaultSettings());
     initial.library.manuscripts.push(manuscript());
     const audio = Buffer.from('OggS-fixture');
-    initial.persist({ id: 'synthetic', audioOpus: audio }); initial.close();
+    initial.persist({ id: 'synthetic', audioData: audio }); initial.close();
     const db = new DatabaseSync(join(f.directory, 'yanmo.db')); restorePreStatisticsSchema(db, 0); db.close();
     writeFileSync(join(f.directory, 'library.json'), JSON.stringify({ manuscripts: [], lexicon: [] }));
     const upgraded = new LibraryStore(f.directory, defaultSettings());
@@ -160,7 +160,7 @@ test('v2 升级保留文稿和词库，按日查询只合计已知用量及该�
     initial.library.manuscripts.push({ ...manuscript(), date: cocoaNow() - 2 * 86400 });
     initial.library.lexicon.push({ id: 'term', term: '合成词', hint: '', group: 'ai_tools', matchCount: 3 });
     initial.settings.voiceTarget = 'ja';
-    initial.persist({ id: 'synthetic', audioOpus: Buffer.from('OggS-fixture') });
+    initial.persist({ id: 'synthetic', audioData: Buffer.from('OggS-fixture') });
     initial.close();
     const path = join(f.directory, 'yanmo.db');
     const db = new DatabaseSync(path);
@@ -210,11 +210,11 @@ test('v2 升级保留文稿和词库，按日查询只合计已知用量及该�
 test('v3 升级保留历史录音和统计，从新文稿开始保存录音结束时间及可选截屏', () => {
   const f = fixture();
   try {
-    const audioOpus = Buffer.from('OggS-synthetic');
+    const audioData = Buffer.from('OggS-synthetic');
     const screenshotImage = Buffer.from('synthetic screenshot');
     const initial = new LibraryStore(f.directory, defaultSettings());
     initial.library.manuscripts.push(manuscript('old'));
-    initial.persist({ id: 'old', audioOpus });
+    initial.persist({ id: 'old', audioData });
     initial.recordAppInput({ eventId: 'old', occurredAtMs: Date.now(), appKey: 'editor', appName: '编辑器', characters: 3, confirmed: true });
     initial.close();
     const db = new DatabaseSync(initial.dbPath);
@@ -228,7 +228,7 @@ test('v3 升级保留历史录音和统计，从新文稿开始保存录音结�
       try {
         assert.equal(store.error, '');
         assert.equal(store.settings.saveRecordingScreenshot, false);
-        assert.deepEqual(store.getAudio('old'), audioOpus);
+        assert.deepEqual(store.getAudio('old'), audioData);
         const old = db.prepare("SELECT occurred_at, recording_ended_at_ms, screenshot_image FROM manuscripts WHERE id='old'").get()!;
         assert.equal(old.occurred_at, oldTime);
         assert.equal(old.recording_ended_at_ms, null);
@@ -237,7 +237,7 @@ test('v3 升级保留历史录音和统计，从新文稿开始保存录音结�
         assert.equal(db.prepare("SELECT character_count FROM app_input_events WHERE event_id='old'").get()?.character_count, 3);
         store.settings.saveRecordingScreenshot = true;
         store.library.manuscripts.push({ ...manuscript('live'), recordingEndedAtMs: ended });
-        store.persist({ id: 'live', audioOpus, screenshotImage });
+        store.persist({ id: 'live', audioData, screenshotImage });
       } finally { store.close(); }
       const reopened = new LibraryStore(f.directory, defaultSettings());
       try {
@@ -298,13 +298,13 @@ test('旧版模型设置迁移到 acpm 且 startLlmCall/finishLlmCall 直接写�
 test('v4 升级到 v5 保留文稿、录音、截屏、词库、设置与统计并创建同步元数据表', () => {
   const f = fixture();
   try {
-    const audioOpus = Buffer.from('fLaC-v4-audio');
+    const audioData = Buffer.from('fLaC-v4-audio');
     const screenshotImage = Buffer.from('v4-screenshot');
     const initial = new LibraryStore(f.directory, defaultSettings());
     initial.library.manuscripts.push({ ...manuscript('v4-item'), recordingEndedAtMs: 1795584800000 });
     initial.library.lexicon.push({ id: 'v4-term', term: '言墨', hint: '产品名', aliases: ['Yanmo'], group: 'global', matchCount: 4 });
     initial.settings.voiceTarget = 'en';
-    initial.persist({ id: 'v4-item', audioOpus, screenshotImage });
+    initial.persist({ id: 'v4-item', audioData, screenshotImage });
     initial.close();
 
     const db = new DatabaseSync(join(f.directory, 'yanmo.db'));
@@ -318,7 +318,7 @@ test('v4 升级到 v5 保留文稿、录音、截屏、词库、设置与统计�
       assert.equal(upgraded.library.manuscripts.length, 1);
       assert.equal(upgraded.library.lexicon[0].term, '言墨');
       assert.equal(upgraded.settings.voiceTarget, 'en');
-      assert.deepEqual(upgraded.getAudio('v4-item'), audioOpus);
+      assert.deepEqual(upgraded.getAudio('v4-item'), audioData);
       assert.deepEqual(Buffer.from(upgraded.getAttachments('v4-item').screenshot!), screenshotImage);
 
       const checkDb = new DatabaseSync(upgraded.dbPath);
@@ -331,4 +331,34 @@ test('v4 升级到 v5 保留文稿、录音、截屏、词库、设置与统计�
       } finally { checkDb.close(); }
     } finally { upgraded.close(); }
   } finally { f.close(); }
+});
+
+test('实体级原子写支持文稿/词条增量更新与 retention 清理不产生同步墓碑', () => {
+  const f = fixture();
+  const store = new LibraryStore(f.directory, defaultSettings());
+  try {
+    const expiredItem: Manuscript = { ...manuscript('expired'), date: cocoaNow() - 5 * 86400 };
+    const freshItem = manuscript('fresh');
+    store.upsertManuscript(expiredItem);
+    store.upsertManuscript(freshItem, { id: freshItem.id, audioData: Buffer.from('fLaC-atom') });
+    assert.equal(store.library.manuscripts.length, 2);
+    assert.equal(store.library.manuscripts[0].hasAudio, true);
+
+    store.updateManuscriptText(freshItem.id, '已原子编辑', { userEdited: true, deliveryNote: '已发送' });
+    assert.equal(store.library.manuscripts[0].text, '已原子编辑');
+    assert.deepEqual(store.getAudio(freshItem.id), Buffer.from('fLaC-atom'));
+
+    const t1 = store.upsertTerm({ id: 't1', term: '言墨', group: 'global' });
+    store.addTerms([{ id: 't2', term: 'AcpmRuntime', group: 'ai_tools' }, { id: 'dup', term: '言墨', group: 'global' }]);
+    assert.deepEqual(store.library.lexicon.map(t => t.term), ['言墨', 'AcpmRuntime']);
+
+    const { prunedIds } = store.updateSettings({ ...defaultSettings(), retention: 1 });
+    assert.deepEqual(prunedIds, ['expired']);
+    assert.deepEqual(store.library.manuscripts.map(m => m.id), ['fresh']);
+
+    store.deleteTerms([t1.id]);
+    assert.deepEqual(store.library.lexicon.map(t => t.term), ['AcpmRuntime']);
+    assert.equal(store.deleteManuscript(freshItem.id), true);
+    assert.equal(store.library.manuscripts.length, 0);
+  } finally { store.close(); f.close(); }
 });

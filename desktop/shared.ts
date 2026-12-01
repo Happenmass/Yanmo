@@ -46,7 +46,7 @@ export const TERM_GROUPS = { global: '全局', ai_tools: 'AI 工具', code_edito
 export type TermGroup = keyof typeof TERM_GROUPS;
 export const isTermGroup = (value: unknown): value is TermGroup => typeof value === 'string' && Object.hasOwn(TERM_GROUPS, value);
 export interface Term {
-  id: string; term: string; hint: string; aliases?: string[];
+  id: string; term: string; hint?: string; aliases?: string[];
   group?: TermGroup; matchCount?: number; lastMatchedAt?: number; createdAt?: number;
 }
 export interface Library { manuscripts: Manuscript[]; lexicon: Term[] }
@@ -126,7 +126,7 @@ export interface AppState {
   translation: Translation; captureAction: Action | null; shortcutNotice: string; launchAtLogin: boolean;
   onlineKeys: Record<Capability, boolean>; runtime: RuntimeState; platform: 'mac' | 'windows';
 }
-export type TaskEvent = { event: 'stage' | 'transcript' | 'audio' | 'result' | 'error' | 'cancelled'; task_id: string; stage?: Stage; text?: string; original?: string; processed?: boolean; message?: string; asr_results?: ASRResult[]; audio_opus?: string; audio_warning?: string };
+export type TaskEvent = { event: 'stage' | 'transcript' | 'audio' | 'result' | 'error' | 'cancelled'; task_id: string; stage?: Stage; text?: string; original?: string; processed?: boolean; message?: string; asr_results?: ASRResult[]; audio_data?: string; audio_warning?: string };
 export const LANGUAGES: Record<Language, string> = { en: '英语', 'zh-Hans': '简体中文', ja: '日语', de: '德语' };
 export const ACTIONS: Record<Action, string> = { dictation: '语音输入', voiceTranslation: '口述翻译', selectionTranslation: '划词翻译' };
 export const AUTO_STYLE = '按应用自动';

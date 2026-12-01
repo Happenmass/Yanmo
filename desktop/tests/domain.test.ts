@@ -52,19 +52,22 @@ test('首次使用引导只在全新安装时出现，完成后不再出现', ()
     assert.equal(migrated.settings.onboarded, true);
     assert.deepEqual(migrated.settings.online.text, older.online.text);
     assert.ok(!('llmModel' in migrated.settings));
-    const legacy = join(directory, 'library.json'); writeFileSync(legacy, JSON.stringify({ manuscripts: [], lexicon: [] }));
-    assert.equal(new LibraryStore(join(directory, 'migrated'), defaultSettings(), legacy).settings.onboarded, true);
+    const migratedDir = join(directory, 'migrated'); mkdirSync(migratedDir);
+    writeFileSync(join(migratedDir, 'library.json'), JSON.stringify({ manuscripts: [], lexicon: [] }));
+    assert.equal(new LibraryStore(migratedDir, defaultSettings()).settings.onboarded, false);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
-test('文稿迁移备份原数据并保留 Swift 日期，损坏文件不覆盖', () => {
+test('v0.4 JSON 文稿迁移备份原数据并保留日期，损坏文件不覆盖', () => {
   const directory = mkdtempSync(join(tmpdir(), 'yanmo-store-'));
   try {
-    const source = join(directory, 'original.json');
+    const target = join(directory, 'electron'); mkdirSync(target);
+    const source = join(target, 'library.json');
     const library = { manuscripts: [{ id: 'synthetic', date: 800000000, text: '合成样本', original: '合成样本', seconds: 2, application: '测试应用', polished: false }], lexicon: [] };
-    writeFileSync(source, JSON.stringify(library));
-    const target = join(directory, 'electron'); const store = new LibraryStore(target, defaultSettings(), source);
+    const raw = JSON.stringify(library);
+    writeFileSync(source, raw);
+    const store = new LibraryStore(target, defaultSettings());
     assert.equal(store.library.manuscripts[0].date, 800000000);
-    assert.equal(readFileSync(source, 'utf8'), readFileSync(join(target, 'library-v0.3-backup.json'), 'utf8'));
+    assert.equal(readFileSync(join(target, 'library.json.migrated-backup'), 'utf8'), raw);
     store.close();
     const badTarget = join(directory, 'broken'); mkdirSync(badTarget);
     writeFileSync(join(badTarget, 'library.json'), 'broken');
@@ -121,8 +124,8 @@ test('统一 SQLite 数据库保存发生时间、Opus 音频、多路转写与�
       { id: 'old', date: expired, original: '过期原文', text: '过期正文', seconds: 1, application: '备忘录', polished: true },
     );
     store.persist();
-    store.persist({ id: 'recent', audioOpus: opus });
-    store.persist({ id: 'old', audioOpus: opus });
+    store.persist({ id: 'recent', audioData: opus });
+    store.persist({ id: 'old', audioData: opus });
     store.close();
 
     const db = new DatabaseSync(join(directory, 'yanmo.db'));

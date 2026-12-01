@@ -171,7 +171,7 @@ test('InferenceService 调度 AcpmRuntime VAD / ASR / LLM、记录用量与归�
     );
     assert.deepEqual(events.map(e => e.event), ['stage', 'transcript', 'audio', 'stage', 'result']);
     assert.equal(events[1].asr_results?.[0].language, 'Chinese');
-    assert.equal(events[2].audio_opus, Buffer.from('fLaC_SYNTHETIC').toString('base64'));
+    assert.equal(events[2].audio_data, Buffer.from('fLaC_SYNTHETIC').toString('base64'));
     assert.equal(events[4].text, '今天下午三点开会');
     assert.equal(events[4].processed, true);
 
@@ -341,7 +341,7 @@ test('InferenceService.transcribeSegment 拼接前置上下文、执行 Pyannote
   }
 });
 
-test('InferenceService 仅向 ASR 传入热词，所有文字后处理均清空词库', async () => {
+test('InferenceService 向 ASR 传入热词，润色排除词库，翻译与保留原话传入作用域词名', async () => {
   const asrPrompts: (string | null)[] = [];
   const chatPayloads: Record<string, unknown>[] = [];
   const service = new InferenceService({
@@ -375,7 +375,7 @@ test('InferenceService 仅向 ASR 传入热词，所有文字后处理均清空�
   const contextWithLexicon = {
     application: '备忘录',
     category: 'document',
-    lexicon: [{ term: '言墨', hint: '本地语音输入法', aliases: ['研墨'] }],
+    lexicon: [{ term: '言墨' }],
     before: '',
     after: '',
   };
@@ -443,10 +443,10 @@ test('InferenceService 仅向 ASR 传入热词，所有文字后处理均清空�
   assert.match(asrPrompts[0]!, /Hotwords: 言墨/);
   assert.equal(chatPayloads.length, 5);
   assert.equal(Object.hasOwn(chatPayloads[0].AUDIO_CONTEXT as object, 'lexicon'), false);
-  assert.deepEqual((chatPayloads[1].CONTEXT as { lexicon: unknown[] }).lexicon, []);
+  assert.deepEqual((chatPayloads[1].CONTEXT as { lexicon: unknown[] }).lexicon, [{ term: '言墨' }]);
   assert.equal(Object.hasOwn(chatPayloads[2].AUDIO_CONTEXT as object, 'lexicon'), false);
-  assert.deepEqual((chatPayloads[3].CONTEXT as { lexicon: unknown[] }).lexicon, []);
-  assert.deepEqual((chatPayloads[4].GLOSSARY), []);
+  assert.deepEqual((chatPayloads[3].CONTEXT as { lexicon: unknown[] }).lexicon, [{ term: '言墨' }]);
+  assert.deepEqual((chatPayloads[4].GLOSSARY), [{ term: '言墨' }]);
 });
 
 test('InferenceService 流式 ASR 预览在旧版 404 或在线 ASR 下优雅降级并始终传 language=auto', async () => {

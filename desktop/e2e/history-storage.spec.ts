@@ -20,8 +20,8 @@ test('文稿预览可播放录音并放大 JPEG 与 AVIF，附件随文稿重启
     { ...item, id: 'warning', text: '没有录音的合成正文', audioWarning: '录音未保存：音频压缩失败，文字处理继续。' },
   ];
   const media = (format: string) => readFile(join(__dirname, 'fixtures', `manuscript-preview.${format}`));
-  store.persist({ id: item.id, audioOpus: await media('ogg'), screenshotImage: await media('jpg') });
-  store.persist({ id: 'flac-audio', audioOpus: await media('flac') });
+  store.persist({ id: item.id, audioData: await media('ogg'), screenshotImage: await media('jpg') });
+  store.persist({ id: 'flac-audio', audioData: await media('flac') });
   store.persist({ id: 'avif', screenshotImage: await media('avif') });
   if (process.platform === 'darwin') {
     store.library.manuscripts.push({ ...item, id: 'odd-avif', text: '旧版保存的奇数高度截屏', recordingEndedAtMs: endedAt });

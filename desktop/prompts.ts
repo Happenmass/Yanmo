@@ -57,16 +57,12 @@ Tokens enclosed as ⟦YANMO_CODE_…⟧ represent protected code. Copy each toke
 
 export interface LexiconEntry {
   term: string;
-  hint: string;
-  aliases: string[];
 }
 
 export interface TaskContextInput {
   application?: string;
   category?: string;
-  lexicon?: (string | { term?: unknown; hint?: unknown; aliases?: unknown })[];
-  key_terms?: (string | { term?: unknown; hint?: unknown; aliases?: unknown })[];
-  term_notes?: { term?: unknown; hint?: unknown }[];
+  lexicon?: (string | { term?: unknown })[];
   before?: string;
   after?: string;
   user_text?: string;
@@ -75,58 +71,18 @@ export interface TaskContextInput {
 
 export function normalizeLexicon(request?: TaskContextInput | null): LexiconEntry[] {
   if (!request) return [];
-  const notes = new Map<string, string>();
-  for (const note of request.term_notes ?? []) {
-    if (!note || typeof note !== 'object') continue;
-    const term = String(note.term ?? '').trim();
-    const hint = String(note.hint ?? '').trim();
-    if (term && hint && !notes.has(term)) notes.set(term, hint);
-  }
-  const entries = new Map<string, LexiconEntry>();
-  const merge = (rawTerm: string, rawHint = '', rawAliases: unknown[] = []) => {
+  const seen = new Set<string>();
+  const entries: LexiconEntry[] = [];
+  for (const item of request.lexicon ?? []) {
+    const rawTerm = typeof item === 'string'
+      ? item
+      : (item && typeof item === 'object' ? String(item.term ?? '') : '');
     const term = rawTerm.trim();
-    if (!term) return;
-    const cleanedAliases: string[] = [];
-    const aliasSeen = new Set<string>();
-    for (const item of rawAliases) {
-      if (typeof item !== 'string') continue;
-      const alias = item.trim();
-      if (alias && alias !== term && !aliasSeen.has(alias)) {
-        aliasSeen.add(alias);
-        cleanedAliases.push(alias);
-      }
-    }
-    const existing = entries.get(term);
-    if (!existing) {
-      entries.set(term, {
-        term,
-        hint: rawHint.trim() || notes.get(term) || '',
-        aliases: cleanedAliases,
-      });
-      return;
-    }
-    if (!existing.hint) existing.hint = rawHint.trim() || notes.get(term) || '';
-    if (cleanedAliases.length) {
-      const merged = new Set([...existing.aliases, ...cleanedAliases]);
-      existing.aliases = [...merged];
-    }
-  };
-
-  for (const source of [request.lexicon, request.key_terms]) {
-    for (const item of source ?? []) {
-      if (typeof item === 'string') {
-        merge(item);
-      } else if (item && typeof item === 'object') {
-        merge(
-          String(item.term ?? ''),
-          String(item.hint ?? ''),
-          Array.isArray(item.aliases) ? item.aliases : [],
-        );
-      }
-    }
+    if (!term || seen.has(term)) continue;
+    seen.add(term);
+    entries.push({ term });
   }
-  for (const [term, hint] of notes.entries()) merge(term, hint);
-  return [...entries.values()];
+  return entries;
 }
 
 export interface PromptRequestInput extends TaskContextInput {

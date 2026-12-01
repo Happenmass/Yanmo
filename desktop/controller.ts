@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { ACTIONS, Action, AppState, ASRResult, Capability, busy, characterCount, cocoaNow, defaultAcpmInfo, defaultSettings, Destination, isTermGroup, Language, LANGUAGES, Manuscript, NativeStatus, Page, Settings, Shortcut, shortcutID, TaskEvent, Term, TermGroup, validateSettings } from './shared';
+import { ACTIONS, Action, AppState, ASRResult, Capability, busy, characterCount, cocoaNow, defaultAcpmInfo, defaultSettings, Destination, isTermGroup, Language, LANGUAGES, Manuscript, NativeStatus, Page, resolveEffectiveStyle, Settings, Shortcut, shortcutID, TaskEvent, Term, TermGroup, validateSettings } from './shared';
 import { maxAudioBytes, NativeBridge, TaskAudio } from './processes';
 import { InferenceClient, InferenceTaskPayload, OnlineSecrets } from './inference';
 import { AppInputEvent, LibraryStore, ManuscriptMedia } from './store';
@@ -13,7 +13,7 @@ interface FinishedRecording { path?: string; audioBase64?: string; seconds?: num
 interface Task {
   id: string; action: Action; settings: Settings; destination: Destination; lexicon: Term[];
   started: number; manuscriptID: string; original: string; asrResults: ASRResult[]; audio?: TaskAudio; abort: AbortController;
-  audioOpus?: Buffer; audioWarning?: string; userText?: string; manual?: boolean; writeToFocus?: boolean;
+  audioData?: Buffer; audioWarning?: string; userText?: string; manual?: boolean; writeToFocus?: boolean;
   recordingEndedAtMs?: number; screenshotImage?: Buffer;
   recordingFinished?: boolean;
   segmentChain?: Promise<void>;
@@ -220,15 +220,14 @@ export class Controller extends EventEmitter {
     this.state.runtime = decideRuntime(this.state.settings.online, this.state.acpm);
   }
   notice(message: string) { this.state.notice = message; this.changed(); }
-  private persist(media?: ManuscriptMedia) {
+  private checkRemoteSyncConflict(): boolean {
     if (this.store.remoteRevision !== this.remoteRevision) {
       this.reloadLibraryFromStore();
       this.state.notice = '文稿或词库已在后台同步更新，请重试刚才的操作。';
       this.changed();
-      return false;
+      return true;
     }
-    this.store.library = this.state.library; this.store.settings = this.state.settings;
-    try { this.store.persist(media); this.remoteRevision = this.store.remoteRevision; return true; } catch { this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。'; return false; }
+    return false;
   }
   private bindings(settings = this.state.settings) {
     return (Object.keys(ACTIONS) as Action[]).flatMap(action => settings.shortcuts[action].map(shortcut => ({ action, shortcut })));
@@ -237,7 +236,16 @@ export class Controller extends EventEmitter {
     await this.native.start();
     try { this.state.native = await this.native.call('configure', { bindings: this.bindings(), readContext: this.state.settings.readContext }); }
     catch (error) { this.state.notice = (error as Error).message; this.state.native = await this.native.call('status'); }
-    this.store.prune(); this.state.library = this.store.library; this.persist(); this.changed();
+    if (!this.store.error) {
+      try {
+        this.store.updateSettings(this.state.settings);
+        this.state.library = this.store.library;
+        this.remoteRevision = this.store.remoteRevision;
+      } catch {
+        this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+      }
+    }
+    this.changed();
     await this.checkModels();
   }
   async permissions(request = false, guide: { app?: string; source?: Record<string, number> } = {}) {
@@ -290,11 +298,17 @@ export class Controller extends EventEmitter {
     }
     const acpmChanged = JSON.stringify(proposed.acpm) !== JSON.stringify(this.state.settings.acpm);
     this.state.settings = proposed; this.state.native = native;
-    this.store.settings = proposed; this.store.library = this.state.library; this.store.prune(); this.state.library = this.store.library;
+    try {
+      this.store.updateSettings(proposed);
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+    } catch {
+      this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+    }
     if (this.state.selectedID && !this.state.library.manuscripts.some(item => item.id === this.state.selectedID)) { this.state.selectedID = null; this.state.draft = ''; this.state.original = ''; this.state.asrResults = []; this.userEdited = false; }
     if (acpmChanged) this.state.acpm = defaultAcpmInfo(proposed.acpm.mode);
     this.refreshRuntime();
-    this.persist(); this.changed(); this.emit('preferences', proposed);
+    this.changed(); this.emit('preferences', proposed);
     if (acpmChanged && !this.state.checking) await this.checkModels();
   }
   async beginCapture(action: Action) {
@@ -695,14 +709,20 @@ export class Controller extends EventEmitter {
   }
   private payload(task: Task, operation: InferenceTaskPayload['operation'], text = '', language?: Language): InferenceTaskPayload {
     const voice = operation === 'dictation' || operation === 'voiceTranslation';
-    const scope = voice ? scopedTerms(task.lexicon, task.destination.category) : undefined;
+    const scope = scopedTerms(task.lexicon, task.destination.category);
+    const includeLexiconInPrompt = operation === 'selectionTranslation'
+      || operation === 'voiceTranslation'
+      || (operation === 'dictation' && resolveEffectiveStyle(task.settings.style, task.destination.category) === '保留原话');
+    const promptLexicon = includeLexiconInPrompt
+      ? selectASRHotwords(scope).map(term => ({ term }))
+      : [];
     return {
       task_id: task.id, operation, text: task.pretranscribed ? task.original : text, target_language: language ?? task.settings.voiceTarget,
       asr_results: (operation === 'polish' || task.pretranscribed) ? task.asrResults : [],
       ...(task.pretranscribed ? { pretranscribed: true } : {}),
       polish: task.settings.polishEnabled, style: task.settings.style,
       archive_audio: task.settings.keepHistory && voice,
-      ...(scope ? { asr_hotwords: selectASRHotwords(scope) } : {}),
+      ...(voice ? { asr_hotwords: selectASRHotwords(scope) } : {}),
       acpm: task.settings.acpm,
       acpmToken: this.acpmToken,
       acpmTextReady: this.state.runtime.capabilities.text === 'acpm',
@@ -713,7 +733,7 @@ export class Controller extends EventEmitter {
       context: {
         application: task.destination.name || '言墨',
         category: task.destination.category || 'general',
-        lexicon: [],
+        lexicon: promptLexicon,
         before: task.settings.readContext ? (task.destination.before || '').slice(-300) : '',
         after: task.settings.readContext ? (task.destination.after || '').slice(0, 300) : '',
         ...(task.userText ? { user_text: task.userText } : {}),
@@ -731,7 +751,7 @@ export class Controller extends EventEmitter {
         this.state.original = task.original; this.state.asrResults = task.asrResults; this.changed();
       }
       if (event.event === 'audio') {
-        if (event.audio_opus) task.audioOpus = Buffer.from(event.audio_opus, 'base64');
+        if (event.audio_data) task.audioData = Buffer.from(event.audio_data, 'base64');
         if (event.audio_warning) { task.audioWarning = event.audio_warning; this.notice(event.audio_warning); }
       }
       if (['result', 'error', 'cancelled'].includes(event.event)) result = event;
@@ -745,36 +765,43 @@ export class Controller extends EventEmitter {
   private saveTask(task: Task, text: string, processed: boolean, matches?: Set<string>) {
     this.state.draft = text; this.state.original = task.original; this.state.asrResults = task.asrResults; this.state.selectedID = task.manuscriptID;
     this.userEdited = !!task.userText;
-    const previous = this.state.library;
-    let lexicon = previous.lexicon;
-    if (matches?.size) {
-      const now = Date.now();
-      lexicon = lexicon.map(entry => matches.has(entry.id)
-        ? { ...entry, matchCount: (entry.matchCount ?? 0) + 1, lastMatchedAt: now }
-        : entry);
-    }
     if (task.settings.keepHistory) {
-      const existing = previous.manuscripts.find(value => value.id === task.manuscriptID);
+      const existing = this.store.library.manuscripts.find(value => value.id === task.manuscriptID);
       const item: Manuscript = { ...existing, id: task.manuscriptID, date: cocoaNow(), original: task.original, text, seconds: this.state.seconds, application: task.destination.name || '言墨文稿', polished: processed, asrResults: structuredClone(task.asrResults), userEdited: this.userEdited, ...(task.audioWarning ? { audioWarning: task.audioWarning } : {}), ...(task.recordingEndedAtMs ? { recordingEndedAtMs: task.recordingEndedAtMs } : {}) };
-      this.state.library = { lexicon, manuscripts: [item, ...previous.manuscripts.filter(value => value.id !== item.id)] };
-      this.store.library = this.state.library; this.store.prune(); this.state.library = this.store.library;
-      const audioOpus = task.audioOpus?.length ? task.audioOpus : undefined;
+      const audioData = task.audioData?.length ? task.audioData : undefined;
       const screenshotImage = task.screenshotImage?.length ? task.screenshotImage : undefined;
-      if (!this.persist(audioOpus || screenshotImage ? { id: task.manuscriptID, audioOpus, screenshotImage } : undefined)) {
-        this.state.library = this.store.library = previous;
+      try {
+        this.store.upsertManuscript(item, audioData || screenshotImage ? { id: task.manuscriptID, audioData, screenshotImage } : undefined, { bumpMatches: matches });
+        this.state.library = this.store.library;
+        this.remoteRevision = this.store.remoteRevision;
+      } catch {
         this.state.selectedID = null;
+        this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
         return false;
       }
-    } else if (lexicon !== previous.lexicon) {
-      this.state.library = { ...previous, lexicon };
-      if (!this.persist()) {
-        this.state.library = this.store.library = previous;
+    } else if (matches?.size) {
+      try {
+        this.store.bumpTermMatches(matches);
+        this.state.library = this.store.library;
+        this.remoteRevision = this.store.remoteRevision;
+      } catch {
         this.state.notice = '本次词库命中记录未保存。';
       }
     }
     return true;
   }
-  private delivery(message: string) { const item = this.state.library.manuscripts.find(value => value.id === this.state.selectedID); if (item) { item.deliveryNote = message; this.persist(); } }
+  private delivery(message: string) {
+    const id = this.state.selectedID;
+    const item = id ? this.store.library.manuscripts.find(value => value.id === id) : undefined;
+    if (!item) return;
+    try {
+      this.store.updateManuscriptText(item.id, item.text, { deliveryNote: message });
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+    } catch {
+      this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+    }
+  }
   private recordAppInput(event: AppInputEvent) {
     if (!event.eventId || !event.appKey || !Number.isSafeInteger(event.occurredAtMs) ||
         !Number.isSafeInteger(event.characters) || event.characters <= 0) return;
@@ -806,8 +833,14 @@ export class Controller extends EventEmitter {
           confirmed: task.streamConfirmed === true,
         });
         this.state.destinationName = appName;
-        const item = this.state.library.manuscripts.find(value => value.id === task.manuscriptID);
-        if (item) item.application = appName;
+        const item = this.store.library.manuscripts.find(value => value.id === task.manuscriptID);
+        if (item) {
+          try {
+            this.store.updateManuscriptText(item.id, item.text, { application: appName });
+            this.state.library = this.store.library;
+            this.remoteRevision = this.store.remoteRevision;
+          } catch { /* Delivery note call below reports storage failures. */ }
+        }
         if (task.streamConfirmed) {
           this.delivery('文字已写入' + this.state.destinationName + '。'); this.state.stage = 'success';
         } else {
@@ -832,8 +865,14 @@ export class Controller extends EventEmitter {
           if (!this.valid(task)) return;
           if (response.name) {
             this.state.destinationName = response.name;
-            const item = this.state.library.manuscripts.find(value => value.id === task.manuscriptID);
-            if (item) item.application = response.name;
+            const item = this.store.library.manuscripts.find(value => value.id === task.manuscriptID);
+            if (item) {
+              try {
+                this.store.updateManuscriptText(item.id, item.text, { application: response.name });
+                this.state.library = this.store.library;
+                this.remoteRevision = this.store.remoteRevision;
+              } catch { /* Delivery note call below reports storage failures. */ }
+            }
           }
           if (response.delivery === 'confirmed') {
             this.delivery('文字已写入' + this.state.destinationName + '。'); this.state.stage = 'success';
@@ -898,9 +937,21 @@ export class Controller extends EventEmitter {
       const result = await this.collect(task, 'polish', text);
       if (!result || !this.valid(task)) return;
       this.state.draft = result.text!; this.state.selectedID = selected;
-      const item = this.state.library.manuscripts.find(value => value.id === selected);
       let saved = true;
-      if (item) { item.text = result.text!; item.polished = true; saved = this.persist(); }
+      if (selected && this.store.library.manuscripts.some(value => value.id === selected)) {
+        if (this.checkRemoteSyncConflict()) {
+          saved = false;
+        } else {
+          try {
+            this.store.updateManuscriptText(selected, result.text!, { polished: true });
+            this.state.library = this.store.library;
+            this.remoteRevision = this.store.remoteRevision;
+          } catch {
+            saved = false;
+            this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+          }
+        }
+      }
       this.state.stage = 'idle';
       if (saved) this.state.notice = '文字已整理完成，请核对正文。';
       await this.finishTask(task); this.changed();
@@ -968,42 +1019,76 @@ export class Controller extends EventEmitter {
   }
   updateDraft(id: string | null, text: string) {
     if (busy(this.state.stage) || id !== this.state.selectedID || typeof text !== 'string') return;
+    if (this.checkRemoteSyncConflict()) return;
     if (text !== this.state.draft) this.userEdited = true;
     this.state.draft = text;
-    const item = this.state.library.manuscripts.find(value => value.id === id);
-    if (item) { item.text = text; item.userEdited = this.userEdited; this.persist(); }
+    if (id) {
+      try {
+        this.store.updateManuscriptText(id, text, { userEdited: this.userEdited });
+        this.state.library = this.store.library;
+        this.remoteRevision = this.store.remoteRevision;
+      } catch {
+        this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+      }
+    }
     this.changed();
   }
   deleteManuscript(id: string) {
     if (busy(this.state.stage)) return;
-    this.state.library.manuscripts = this.state.library.manuscripts.filter(item => item.id !== id);
-    if (this.state.selectedID === id) { this.state.selectedID = null; this.state.draft = ''; this.state.original = ''; this.state.asrResults = []; this.userEdited = false; }
-    this.persist(); this.changed();
+    if (this.checkRemoteSyncConflict()) return;
+    try {
+      this.store.deleteManuscript(id);
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+      if (this.state.selectedID === id) { this.state.selectedID = null; this.state.draft = ''; this.state.original = ''; this.state.asrResults = []; this.userEdited = false; }
+    } catch {
+      this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+    }
+    this.changed();
   }
-  saveTerm(value: { id?: string; term: string; hint: string; aliases: string[]; group?: TermGroup }) {
+  saveTerm(value: { id?: string; term: string; group?: TermGroup; hint?: string; aliases?: string[] }) {
     if (busy(this.state.stage)) return;
+    if (this.checkRemoteSyncConflict()) throw new Error('文稿或词库已在后台同步更新，请重试刚才的操作。');
     const term = value.term.trim(); if (!term) throw new Error('请填写词语。');
     if (value.group !== undefined && !isTermGroup(value.group)) throw new Error('词条范围无效。');
-    const previous = this.state.library.lexicon;
+    const previous = this.store.library.lexicon;
     const existing = previous.find(item => item.id === value.id);
     const group = value.group ?? existing?.group ?? 'global';
     const key = termKey(term);
-    const aliases = [...new Map(value.aliases.map(alias => [termKey(alias), alias.trim()])).entries()]
-      .filter(([alias]) => alias && alias !== key).map(([, alias]) => alias);
     const others = previous.filter(item => item.id !== value.id && termGroup(item.group) === group);
     if (others.some(item => termKey(item.term) === key)) throw new Error('这个范围已有同名词条。');
-    const aliasKeys = new Set(aliases.map(termKey));
-    if (others.some(item => aliasKeys.has(termKey(item.term)) || item.aliases?.some(alias => termKey(alias) === key || aliasKeys.has(termKey(alias))))) {
-      throw new Error('这条误识别已属于同一范围的另一个词条，请避免冲突。');
-    }
     const stats = existing && termKey(existing.term) === key && termGroup(existing.group) === group
       ? existing : { createdAt: Date.now() };
-    const entry: Term = { ...stats, id: existing?.id ?? randomUUID(), term, hint: value.hint.trim(), aliases, group };
-    this.state.library.lexicon = existing ? previous.map(item => item.id === entry.id ? entry : item) : [...previous, entry];
-    if (!this.persist()) { this.state.library.lexicon = previous; this.changed(); throw new Error('词条未保存，请重试。'); }
+    const entry: Term = {
+      ...stats,
+      id: existing?.id ?? randomUUID(),
+      term,
+      hint: existing?.hint ?? '',
+      aliases: existing?.aliases ?? [],
+      group,
+    };
+    try {
+      this.store.upsertTerm(entry);
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+    } catch {
+      this.changed();
+      throw new Error('词条未保存，请重试。');
+    }
     this.changed();
   }
-  removeTerm(id: string) { if (busy(this.state.stage)) return; this.state.library.lexicon = this.state.library.lexicon.filter(item => item.id !== id); this.persist(); this.changed(); }
+  removeTerm(id: string) {
+    if (busy(this.state.stage)) return;
+    if (this.checkRemoteSyncConflict()) return;
+    try {
+      this.store.deleteTerms([id]);
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+    } catch {
+      this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
+    }
+    this.changed();
+  }
   private clearLearningNotice() {
     clearTimeout(this.learningDismiss); this.state.learnedTerms = undefined; this.learned = [];
   }
@@ -1024,7 +1109,7 @@ export class Controller extends EventEmitter {
       );
     } catch { return; }
     if (this.shuttingDown || decideRuntime(this.state.settings.online, this.state.acpm).capabilities.text === 'unavailable') return;
-    const scope = scopedTerms(this.state.library.lexicon, observation.group);
+    const scope = scopedTerms(this.store.library.lexicon, observation.group);
     const seen = new Set([...scope.application, ...scope.global].map(item => termKey(item.term)));
     const terms = candidates.filter(term => {
       const key = termKey(term);
@@ -1033,22 +1118,32 @@ export class Controller extends EventEmitter {
       return true;
     });
     if (!terms.length) return;
-    const added = terms.map(term => ({ id: randomUUID(), term, hint: '', aliases: [], group: observation.group, createdAt: Date.now() }));
-    const previous = this.state.library.lexicon;
-    this.state.library.lexicon = [...previous, ...added]; this.store.library = this.state.library;
-    try { this.store.persist(); }
-    catch { this.state.library.lexicon = previous; this.notice('词库保存失败，本次纠词未收录。'); return; }
+    const proposed: Term[] = terms.map(term => ({ id: randomUUID(), term, hint: '', aliases: [], group: observation.group, createdAt: Date.now() }));
+    let added: Term[];
+    try {
+      added = this.store.addTerms(proposed);
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+    } catch {
+      this.notice('词库保存失败，本次纠词未收录。');
+      return;
+    }
+    if (!added.length) return;
     this.learned.push(...added);
     clearTimeout(this.learningDismiss); this.state.learnedTerms = undefined;
     this.changed();
   }
   undoLearnedTerms() {
-    const added = new Map(this.learned.map(item => [item.id, JSON.stringify(item)]));
-    const previous = this.state.library.lexicon;
-    this.state.library.lexicon = previous.filter(item => added.get(item.id) !== JSON.stringify(item));
-    this.store.library = this.state.library;
-    try { this.store.persist(); }
-    catch { this.state.library.lexicon = previous; this.notice('撤销未保存，请重试。'); return; }
+    const ids = this.learned.map(item => item.id);
+    if (!ids.length) { this.clearLearningNotice(); this.changed(); return; }
+    try {
+      this.store.deleteTerms(ids);
+      this.state.library = this.store.library;
+      this.remoteRevision = this.store.remoteRevision;
+    } catch {
+      this.notice('撤销未保存，请重试。');
+      return;
+    }
     this.clearLearningNotice(); this.changed();
   }
   async shutdown() { this.shuttingDown = true; this.observation = undefined; this.clearLearningNotice(); clearTimeout(this.dismiss); clearInterval(this.clock); await this.cancel(); this.native.stop(); this.store.close(); }

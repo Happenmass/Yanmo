@@ -69,7 +69,7 @@ class MockInference implements InferenceClient {
     if (this.mode === 'raw') {
       event({ event: 'result', text: '预算3500元，不是周四。', processed: false });
     } else if (this.mode === 'acpm') {
-      if (request.archive_audio) event({ event: 'audio', audio_opus: Buffer.from('fLaC\x00\x02acpm-flac').toString('base64') });
+      if (request.archive_audio) event({ event: 'audio', audio_data: Buffer.from('fLaC\x00\x02acpm-flac').toString('base64') });
       event({ event: 'result', text: '预算3500元，不是周四。', processed: true });
     } else if (this.mode === 'translation') {
       event({ event: 'result', text: 'I want to create a new animation effect.', processed: true });
@@ -651,7 +651,7 @@ for (const outcome of ['failure', 'cancel'] as const) test(`音频文稿保存�
   value.inference.run = async (request, _audio, emit) => {
     const task_id = request.task_id;
     emit({ event: 'transcript', task_id, text: '合成原文' });
-    emit({ event: 'audio', task_id, audio_opus: Buffer.from('fLaC-fixture').toString('base64') });
+    emit({ event: 'audio', task_id, audio_data: Buffer.from('fLaC-fixture').toString('base64') });
     started();
     if (outcome === 'cancel') await new Promise<void>(resolve => { value.inference.done = resolve; });
     else emit({ event: 'error', task_id, message: '模拟整理失败' });
@@ -1400,5 +1400,97 @@ test('finishRecording 发起后在 record.finish 返回前到达的 audioSegment
 
     assert.equal(segCalls, 2);
     assert.equal(controller.state.draft, '第一段第二段');
+  } finally { await close(); }
+});
+
+test('翻译与保留原话恢复传入作用域词名，自然润色保持排除词库', async () => {
+  const { controller, inference, close } = fixture();
+  inference.mode = 'acpm';
+  try {
+    controller.saveTerm({ term: '言墨', group: 'global' });
+    controller.saveTerm({ term: 'Codex', group: 'ai_tools' });
+    controller.saveTerm({ term: '私密文档词', group: 'document' });
+
+    // 1. 划词翻译接收作用域词名
+    controller.ownSelection = async () => 'Please translate 言墨 and Codex.';
+    inference.mode = 'translation';
+    await controller.perform('selectionTranslation', { name: 'Codex App', category: 'ai_tools' });
+    assert.deepEqual(inference.requests.at(-1)!.context.lexicon, [{ term: 'Codex' }, { term: '言墨' }]);
+
+    // 2. 口述翻译接收作用域词名
+    await controller.perform('voiceTranslation', { name: 'Codex App', category: 'ai_tools' });
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+    assert.deepEqual(inference.requests.at(-1)!.context.lexicon, [{ term: 'Codex' }, { term: '言墨' }]);
+
+    // 3. 保留原话接收作用域词名
+    await controller.updateSettings({ style: '保留原话' });
+    inference.mode = 'raw';
+    await controller.perform('dictation', { name: 'Codex App', category: 'ai_tools' });
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+    assert.deepEqual(inference.requests.at(-1)!.context.lexicon, [{ term: 'Codex' }, { term: '言墨' }]);
+
+    // 4. 自然润色保持排除词库
+    await controller.updateSettings({ style: '按应用自动' });
+    inference.mode = 'acpm';
+    await controller.perform('dictation', { name: 'Codex App', category: 'ai_tools' });
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+    assert.deepEqual(inference.requests.at(-1)!.context.lexicon, []);
+  } finally { await close(); }
+});
+
+test('后台同步拉取新文稿后，纠词学习原子入库不覆盖已同步文稿与词条', async () => {
+  const { controller, native, inference, directory, close } = fixture(false, true);
+  inference.mode = 'acpm';
+  try {
+    controller.store.configureSync({
+      deviceId: 'local-mac',
+      vaultId: 'vault-concurrent-test',
+      keyMacKey: Buffer.alloc(32, 7),
+    });
+
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+    const observationId = native.arguments.find(x => x.command === 'insert')!.args.observationId;
+
+    // 模拟后台 SyncEngine 在用户敲 Enter 前拉取到远端文稿和词条
+    controller.store.applyRemoteSyncTransaction(ctx => {
+      ctx.upsertRemoteManuscript({
+        id: 'remote-sync-ms',
+        date: 780000000,
+        original: '远端设备口述',
+        text: '远端设备同步文稿。',
+        seconds: 2,
+        application: 'Android',
+        polished: true,
+      }, false);
+      ctx.upsertRemoteLexiconTerm({
+        id: 'remote-sync-term',
+        term: '远端热词',
+        hint: '',
+        aliases: [],
+        group: 'global',
+      }, false);
+    });
+
+    // 10 秒内触发纠词学习（不经 reloadLibraryFromStore 也不能覆盖远端数据）
+    native.emit('correction', { observationId, original: '联系沈言。', text: '联系沈砚。' });
+    await new Promise(resolve => setImmediate(resolve));
+
+    const ids = controller.state.library.manuscripts.map(m => m.id);
+    assert.ok(ids.includes('remote-sync-ms'), '远端同步文稿不得被纠词写入覆盖丢失');
+    const terms = controller.state.library.lexicon.map(t => t.term);
+    assert.ok(terms.includes('远端热词'), '远端同步词条不得被纠词写入覆盖丢失');
+    assert.ok(terms.includes('沈砚'), '新学纠词必须成功入库');
+
+    const reopened = new LibraryStore(directory, defaultSettings());
+    try {
+      assert.ok(reopened.library.manuscripts.some(m => m.id === 'remote-sync-ms'));
+      assert.ok(reopened.library.lexicon.some(t => t.term === '远端热词'));
+      assert.ok(reopened.library.lexicon.some(t => t.term === '沈砚'));
+    } finally { reopened.close(); }
   } finally { await close(); }
 });

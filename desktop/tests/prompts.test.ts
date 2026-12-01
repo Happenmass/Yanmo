@@ -38,21 +38,26 @@ test('loadPromptTemplates 原样加载 engine/polish.txt、polish-styles.json �
   assert.ok(templates.correction.includes('ORIGINAL'));
 });
 
-test('normalizeLexicon 稳定键序、合并备注与别名并去重', () => {
+test('normalizeLexicon 稳定提取去重纯词名并用于翻译术语表', () => {
   const items = normalizeLexicon({
     lexicon: [
       '言墨',
-      { term: ' 言墨 ', hint: '输入法', aliases: ['研墨', '言墨', '研墨'] },
-      { term: 'AcpmRuntime', hint: '', aliases: ['ACPM'] },
+      { term: ' 言墨 ' },
+      { term: 'AcpmRuntime' },
     ],
-    key_terms: [{ term: 'AcpmRuntime', aliases: ['acpm-desktop'] }],
-    term_notes: [{ term: 'AcpmRuntime', hint: '推理后端' }],
   });
   assert.deepEqual(items, [
-    { term: '言墨', hint: '输入法', aliases: ['研墨'] },
-    { term: 'AcpmRuntime', hint: '推理后端', aliases: ['ACPM', 'acpm-desktop'] },
+    { term: '言墨' },
+    { term: 'AcpmRuntime' },
   ]);
-  assert.deepEqual(Object.keys(items[0]), ['term', 'hint', 'aliases']);
+  assert.deepEqual(Object.keys(items[0]), ['term']);
+
+  const translationPayload = buildTranslationPayload({
+    text: '言墨使用 AcpmRuntime。',
+    target_language: 'en',
+    lexicon: [{ term: '言墨' }, { term: 'AcpmRuntime' }],
+  });
+  assert.deepEqual(translationPayload.GLOSSARY, [{ term: '言墨' }, { term: 'AcpmRuntime' }]);
 });
 
 test('buildPolishPayload 与 buildAsrPrompt 保持字段布局与上下文截断', () => {
@@ -62,7 +67,7 @@ test('buildPolishPayload 与 buildAsrPrompt 保持字段布局与上下文截断
     instruction: '整理为即时消息。',
     application: '微信',
     category: 'messaging',
-    lexicon: [{ term: '言墨', hint: '', aliases: ['研墨'] }],
+    lexicon: [{ term: '言墨' }],
     before,
     after,
     asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: '你好' }],

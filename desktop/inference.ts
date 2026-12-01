@@ -71,7 +71,7 @@ export interface InferenceTaskPayload {
   context: {
     application: string;
     category: string;
-    lexicon: { term: string; hint: string; aliases: string[] }[];
+    lexicon: { term: string }[];
     before: string;
     after: string;
     user_text?: string;
@@ -833,7 +833,7 @@ export class InferenceService implements InferenceClient {
             const archived = await this.archiveAudio(audio, request.task_id);
             controller.signal.throwIfAborted();
             if (archived?.length) {
-              onEvent({ event: 'audio', task_id: request.task_id, audio_opus: archived.toString('base64') });
+              onEvent({ event: 'audio', task_id: request.task_id, audio_data: archived.toString('base64') });
             } else {
               throw new Error('EmptyArchive');
             }
@@ -858,7 +858,7 @@ export class InferenceService implements InferenceClient {
       let processed = false;
       const promptBase = {
         ...request.context,
-        lexicon: [],
+        lexicon: request.context.lexicon ?? [],
         text: original,
         asr_results: candidates,
         target_language: request.target_language,

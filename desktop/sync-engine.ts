@@ -776,7 +776,7 @@ export class SyncEngine {
         schema_version: 1,
         local_id: term.id,
         term: term.term,
-        hint: term.hint,
+        hint: term.hint ?? '',
         aliases: term.aliases ?? [],
         removed_aliases: removedAliases,
         group: term.group ?? null,
@@ -1219,7 +1219,7 @@ export class SyncEngine {
 
     if (fetchedAudio || fetchedScreenshot) {
       this.store.saveCachedAttachments(manuscriptId, {
-        ...(fetchedAudio ? { audioOpus: fetchedAudio } : {}),
+        ...(fetchedAudio ? { audioData: fetchedAudio } : {}),
         ...(fetchedScreenshot ? { screenshotImage: fetchedScreenshot } : {}),
       });
     }

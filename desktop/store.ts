@@ -1,37 +1,41 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, existsSync, renameSync, copyFileSync, chmodSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { termGroup, termKey } from './hotwords';
-import { AcpmSettings, DailyUsage, Library, LLMPurpose, Manuscript, ManuscriptAttachments, Settings, Term, TermGroup, cocoaNow, isTermGroup, localDayDate, manuscriptDate, shiftLocalDay, validateSettings } from './shared';
-import { computeBlobId, computeLexiconRecordKey, type SyncCollection } from './sync-crypto';
+import {
+  AcpmSettings,
+  cocoaNow,
+  DailyUsage,
+  isTermGroup,
+  Library,
+  LLMPurpose,
+  Manuscript,
+  ManuscriptAttachments,
+  manuscriptDate,
+  Settings,
+  Term,
+  TermGroup,
+  validateSettings,
+} from './shared';
+import {
+  SYNC_SCHEMA_SQL,
+  SyncMetadataStore,
+  type StoreSyncConfig,
+  type SyncEntryRow,
+  type SyncHubCursorRow,
+  type SyncPrunedRow,
+} from './store-sync';
+import {
+  STATISTICS_SQL,
+  STATISTICS_START,
+  UsageAnalyticsStore,
+  type AppInputEvent,
+} from './store-usage';
+import { computeLexiconRecordKey, type SyncCollection } from './sync-crypto';
 import { HlcClock } from './sync-hlc';
 
 const SCHEMA_VERSION = 5;
-const STATISTICS_START = 'statistics_started_at_ms';
-
-const STATISTICS_SQL = `
-CREATE TABLE llm_usage_events (
-  call_id TEXT NOT NULL PRIMARY KEY,
-  started_at_ms INTEGER NOT NULL,
-  purpose TEXT NOT NULL CHECK(purpose IN ('polish', 'hotword_extract', 'translate')),
-  model TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('pending', 'response', 'request_error')),
-  input_tokens INTEGER CHECK(input_tokens >= 0),
-  output_tokens INTEGER CHECK(output_tokens >= 0),
-  total_tokens INTEGER CHECK(total_tokens >= 0)
-) STRICT;
-CREATE INDEX llm_usage_events_time ON llm_usage_events (started_at_ms);
-CREATE TABLE app_input_events (
-  event_id TEXT NOT NULL PRIMARY KEY,
-  occurred_at_ms INTEGER NOT NULL,
-  app_key TEXT NOT NULL,
-  app_name TEXT NOT NULL,
-  character_count INTEGER NOT NULL CHECK(character_count > 0),
-  delivery_status TEXT NOT NULL CHECK(delivery_status IN ('confirmed', 'unverified'))
-) STRICT;
-CREATE INDEX app_input_events_time ON app_input_events (occurred_at_ms);
-`;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS manuscripts (
@@ -66,100 +70,12 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `;
 
-const SYNC_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS sync_state (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-) STRICT;
-CREATE TABLE IF NOT EXISTS sync_hub_cursors (
-  hub_instance_id TEXT PRIMARY KEY,
-  last_pulled_seq INTEGER NOT NULL DEFAULT 0 CHECK(last_pulled_seq >= 0),
-  last_sync_at_ms INTEGER
-) STRICT;
-CREATE TABLE IF NOT EXISTS sync_entries (
-  collection TEXT NOT NULL CHECK(collection IN ('lexicon', 'manuscript')),
-  record_key TEXT NOT NULL,
-  local_id TEXT,
-  version_hlc TEXT NOT NULL,
-  origin_device_id TEXT NOT NULL,
-  deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
-  deleted_at_ms INTEGER,
-  updated_at_ms INTEGER NOT NULL,
-  meta_json TEXT NOT NULL DEFAULT '{}',
-  PRIMARY KEY (collection, record_key)
-) STRICT;
-CREATE INDEX IF NOT EXISTS idx_sync_entries_local ON sync_entries (collection, local_id);
-CREATE TABLE IF NOT EXISTS sync_hub_acked (
-  hub_instance_id TEXT NOT NULL,
-  collection TEXT NOT NULL CHECK(collection IN ('lexicon', 'manuscript')),
-  record_key TEXT NOT NULL,
-  acked_hlc TEXT NOT NULL,
-  PRIMARY KEY (hub_instance_id, collection, record_key)
-) STRICT;
-CREATE TABLE IF NOT EXISTS sync_pruned (
-  manuscript_id TEXT PRIMARY KEY,
-  pruned_at_ms INTEGER NOT NULL,
-  pruned_version_hlc TEXT
-) STRICT;
-`;
+export type { AppInputEvent, StoreSyncConfig, SyncEntryRow, SyncHubCursorRow, SyncPrunedRow };
 
-export function parseLibrary(value: unknown): Library {
-  const library = value as Library;
-  if (!library || !Array.isArray(library.manuscripts) || !Array.isArray(library.lexicon)) throw new Error('文稿库格式无效。');
-  const ids = new Set<string>();
-  for (const item of library.manuscripts) {
-    if (typeof item.id !== 'string' || ids.has(item.id) || !Number.isFinite(item.date) || !Number.isFinite(item.seconds) || item.seconds < 0 || typeof item.text !== 'string' || typeof item.original !== 'string' || typeof item.application !== 'string' || typeof item.polished !== 'boolean' || (item.hasAudio !== undefined && typeof item.hasAudio !== 'boolean') || (item.audioWarning !== undefined && typeof item.audioWarning !== 'string')) throw new Error('文稿库中存在无效内容。');
-    ids.add(item.id);
-    if (item.recordingEndedAtMs !== undefined && (!Number.isSafeInteger(item.recordingEndedAtMs) || item.recordingEndedAtMs <= 0)) throw new Error('录音结束时间无效。');
-    if (item.asrResults !== undefined && (!Array.isArray(item.asrResults) || item.asrResults.some(result => !result || typeof result.engine_name !== 'string' || typeof result.transcript !== 'string' || (result.language != null && typeof result.language !== 'string')))) throw new Error('文稿的识别对照格式无效。');
-  }
-  ids.clear();
-  for (const item of library.lexicon) {
-    if (!item || typeof item.id !== 'string' || ids.has(item.id) || typeof item.term !== 'string' || typeof item.hint !== 'string'
-      || (item.aliases !== undefined && (!Array.isArray(item.aliases) || item.aliases.some(alias => typeof alias !== 'string')))
-      || (item.group !== undefined && !isTermGroup(item.group))
-      || [item.matchCount, item.lastMatchedAt, item.createdAt].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) {
-      throw new Error('词库格式无效。');
-    }
-    ids.add(item.id);
-  }
-  return library;
-}
-
-export interface ManuscriptMedia { id: string; audioOpus?: Uint8Array; screenshotImage?: Uint8Array }
-export interface AppInputEvent {
-  eventId: string; occurredAtMs: number; appKey: string; appName: string; characters: number; confirmed: boolean;
-}
-
-export interface StoreSyncConfig {
-  deviceId: string;
-  vaultId: string;
-  keyMacKey: Buffer;
-  nowFn?: () => number;
-}
-
-export interface SyncEntryRow {
-  collection: SyncCollection;
-  recordKey: string;
-  localId: string | null;
-  versionHlc: string;
-  originDeviceId: string;
-  deleted: boolean;
-  deletedAtMs: number | null;
-  updatedAtMs: number;
-  meta: Record<string, unknown>;
-}
-
-export interface SyncHubCursorRow {
-  hubInstanceId: string;
-  lastPulledSeq: number;
-  lastSyncAtMs: number | null;
-}
-
-export interface SyncPrunedRow {
-  manuscriptId: string;
-  prunedAtMs: number;
-  prunedVersionHlc: string | null;
+export interface ManuscriptMedia {
+  id: string;
+  audioData?: Uint8Array;
+  screenshotImage?: Uint8Array;
 }
 
 export interface RemoteSyncTxContext {
@@ -176,11 +92,79 @@ export interface RemoteSyncTxContext {
   setHubCursor(hubInstanceId: string, seq: number, syncedAtMs: number): void;
 }
 
+function validateManuscript(item: Manuscript): void {
+  if (
+    !item
+    || typeof item.id !== 'string'
+    || !Number.isFinite(item.date)
+    || !Number.isFinite(item.seconds)
+    || item.seconds < 0
+    || typeof item.text !== 'string'
+    || typeof item.original !== 'string'
+    || typeof item.application !== 'string'
+    || typeof item.polished !== 'boolean'
+    || (item.hasAudio !== undefined && typeof item.hasAudio !== 'boolean')
+    || (item.audioWarning !== undefined && typeof item.audioWarning !== 'string')
+  ) {
+    throw new Error('文稿库中存在无效内容。');
+  }
+  if (item.recordingEndedAtMs !== undefined && (!Number.isSafeInteger(item.recordingEndedAtMs) || item.recordingEndedAtMs <= 0)) {
+    throw new Error('录音结束时间无效。');
+  }
+  if (
+    item.asrResults !== undefined
+    && (
+      !Array.isArray(item.asrResults)
+      || item.asrResults.some(result =>
+        !result
+        || typeof result.engine_name !== 'string'
+        || typeof result.transcript !== 'string'
+        || (result.language != null && typeof result.language !== 'string'))
+    )
+  ) {
+    throw new Error('文稿的识别对照格式无效。');
+  }
+}
+
+function validateTerm(item: Term): void {
+  if (
+    !item
+    || typeof item.id !== 'string'
+    || typeof item.term !== 'string'
+    || (item.hint !== undefined && typeof item.hint !== 'string')
+    || (item.aliases !== undefined && (!Array.isArray(item.aliases) || item.aliases.some(alias => typeof alias !== 'string')))
+    || (item.group !== undefined && !isTermGroup(item.group))
+    || [item.matchCount, item.lastMatchedAt, item.createdAt].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))
+  ) {
+    throw new Error('词库格式无效。');
+  }
+}
+
+export function parseLibrary(value: unknown): Library {
+  const library = value as Library;
+  if (!library || !Array.isArray(library.manuscripts) || !Array.isArray(library.lexicon)) throw new Error('文稿库格式无效。');
+  const ids = new Set<string>();
+  for (const item of library.manuscripts) {
+    validateManuscript(item);
+    if (ids.has(item.id)) throw new Error('文稿库中存在无效内容。');
+    ids.add(item.id);
+  }
+  ids.clear();
+  for (const item of library.lexicon) {
+    validateTerm(item);
+    if (ids.has(item.id)) throw new Error('词库格式无效。');
+    ids.add(item.id);
+  }
+  return library;
+}
+
 export class LibraryStore {
   readonly dbPath: string;
   error = '';
   library: Library = { manuscripts: [], lexicon: [] };
   settings: Settings;
+  readonly usage: UsageAnalyticsStore;
+  readonly sync: SyncMetadataStore;
   private readonly defaults: Settings;
   private db?: DatabaseSync;
   private savedManuscripts = new Map<string, string>();
@@ -190,8 +174,6 @@ export class LibraryStore {
   private savedSettings = '';
   private audioIds = new Set<string>();
   private pendingPrunedIds = new Set<string>();
-  private syncConfig: StoreSyncConfig | null = null;
-  private hlcClock: HlcClock | null = null;
   private _libraryVersion = 0;
   private _remoteRevision = 0;
   onRemoteLibraryChanged?: () => void;
@@ -205,10 +187,15 @@ export class LibraryStore {
     return this._remoteRevision;
   }
 
-  constructor(readonly directory: string, defaults: Settings, legacyLibrary?: string) {
+  constructor(readonly directory: string, defaults: Settings) {
     this.dbPath = join(directory, 'yanmo.db');
     this.defaults = structuredClone(defaults);
     this.settings = structuredClone(defaults);
+    this.usage = new UsageAnalyticsStore(() => (this.error ? undefined : this.db));
+    this.sync = new SyncMetadataStore(() => {
+      if (this.error) throw new Error(this.error);
+      return this.openDatabase();
+    });
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     try {
       const db = this.openDatabase();
@@ -218,7 +205,7 @@ export class LibraryStore {
       // already authoritative: stale JSON must never overwrite committed rows.
       if (version === 0) {
         if (populated) this.readDatabase(defaults, false);
-        else this.readLegacy(defaults, legacyLibrary);
+        else this.readLegacy(defaults);
         this.writeDatabase(undefined, true);
       } else {
         if (version < SCHEMA_VERSION) {
@@ -260,19 +247,16 @@ export class LibraryStore {
     return { ...defaults, ...rest, acpm } as Settings;
   }
 
-  private readLegacy(defaults: Settings, legacyLibrary?: string) {
+  private readLegacy(defaults: Settings) {
     const settingsPath = join(this.directory, 'settings.json');
     const libraryPath = join(this.directory, 'library.json');
     if (existsSync(settingsPath)) {
       this.settings = this.migrateSavedSettings(defaults, JSON.parse(readFileSync(settingsPath, 'utf8')));
-    } else if (!legacyLibrary || !existsSync(legacyLibrary)) {
+    } else {
       this.settings = { ...defaults, onboarded: false };
     }
-    if (existsSync(libraryPath)) this.library = parseLibrary(JSON.parse(readFileSync(libraryPath, 'utf8')));
-    else if (legacyLibrary && existsSync(legacyLibrary)) {
-      this.library = parseLibrary(JSON.parse(readFileSync(legacyLibrary, 'utf8')));
-      const backup = join(this.directory, 'library-v0.3-backup.json');
-      if (!existsSync(backup)) { copyFileSync(legacyLibrary, backup); chmodSync(backup, 0o600); }
+    if (existsSync(libraryPath)) {
+      this.library = parseLibrary(JSON.parse(readFileSync(libraryPath, 'utf8')));
     }
     validateSettings(this.settings);
   }
@@ -338,19 +322,6 @@ export class LibraryStore {
     return JSON.stringify(metadata);
   }
 
-  private lexiconIdentityKey(entry: Pick<Term, 'term' | 'group'>): string {
-    const normalized = termKey(entry.term);
-    return normalized ? `${termGroup(entry.group)}:${normalized}` : '';
-  }
-
-  private lexiconIntentChanged(prev: Term | undefined, next: Term): boolean {
-    if (!prev) return true;
-    return prev.term !== next.term
-      || prev.hint !== next.hint
-      || (prev.group ?? null) !== (next.group ?? null)
-      || JSON.stringify(prev.aliases ?? []) !== JSON.stringify(next.aliases ?? []);
-  }
-
   private remember() {
     this.savedManuscripts = new Map(this.library.manuscripts.map(item => [item.id, this.serialized(item)]));
     this.savedLexicon = new Map(this.library.lexicon.map((entry, index) => [entry.id, JSON.stringify([index, entry])]));
@@ -359,84 +330,457 @@ export class LibraryStore {
     this.savedSettings = JSON.stringify(this.settings);
   }
 
-  private writeDatabase(media?: ManuscriptMedia, initialize = false) {
+  private rememberManuscript(item: Manuscript, hasNewAudio = false) {
+    if (hasNewAudio) this.audioIds.add(item.id);
+    if (this.audioIds.has(item.id)) item.hasAudio = true;
+    else delete item.hasAudio;
+    this.savedManuscripts.set(item.id, this.serialized(item));
+  }
+
+  private forgetManuscript(id: string) {
+    this.audioIds.delete(id);
+    this.savedManuscripts.delete(id);
+  }
+
+  private rememberLexicon() {
+    this.savedLexicon = new Map(this.library.lexicon.map((entry, index) => [entry.id, JSON.stringify([index, entry])]));
+    this.savedLexiconContent = new Map(this.library.lexicon.map(entry => [entry.id, JSON.stringify(entry)]));
+    this.savedLexiconEntries = new Map(this.library.lexicon.map(entry => [entry.id, structuredClone(entry)]));
+  }
+
+  private rememberTerm(entry: Term, index: number) {
+    this.savedLexicon.set(entry.id, JSON.stringify([index, entry]));
+    this.savedLexiconContent.set(entry.id, JSON.stringify(entry));
+    this.savedLexiconEntries.set(entry.id, structuredClone(entry));
+  }
+
+  private activeTermKeys(): Set<string> {
+    const keys = new Set<string>();
+    for (const entry of this.library.lexicon) {
+      const idKey = this.sync.lexiconIdentityKey(entry);
+      if (idKey) keys.add(idKey);
+    }
+    return keys;
+  }
+
+  private runTx<T>(fn: (db: DatabaseSync) => T): T {
+    if (this.error) throw new Error(this.error);
     const db = this.openDatabase();
-    if (media && !this.library.manuscripts.some(item => item.id === media.id &&
-        (media.audioOpus?.byteLength || media.screenshotImage?.byteLength) &&
-        (!media.screenshotImage?.byteLength || item.recordingEndedAtMs))) throw new Error('录音或截图没有对应的文稿。');
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (initialize) this.migrateSchema(db, 0);
-      const upsert = db.prepare(`
-        INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          date=excluded.date, occurred_at=excluded.occurred_at,
-          audio_opus=COALESCE(excluded.audio_opus, manuscripts.audio_opus),
-          seconds=excluded.seconds, application=excluded.application, original=excluded.original,
-          asr_results=excluded.asr_results, text=excluded.text, polished=excluded.polished,
-          user_edited=excluded.user_edited, delivery_note=excluded.delivery_note, audio_warning=excluded.audio_warning,
-          recording_ended_at_ms=COALESCE(excluded.recording_ended_at_ms, manuscripts.recording_ended_at_ms),
-          screenshot_image=COALESCE(excluded.screenshot_image, manuscripts.screenshot_image)
-      `);
-      const ids = new Set<string>();
-      for (const item of this.library.manuscripts) {
-        ids.add(item.id);
-        if (this.savedManuscripts.get(item.id) === this.serialized(item) && media?.id !== item.id) continue;
-        const attachments = media?.id === item.id ? media : undefined;
-        upsert.run(item.id, item.date, manuscriptDate(item.date).toISOString(), attachments?.audioOpus ?? null,
-          item.seconds, item.application, item.original, JSON.stringify(item.asrResults || []), item.text,
-          item.polished ? 1 : 0, item.userEdited ? 1 : 0, item.deliveryNote ?? null, item.audioWarning ?? null,
-          item.recordingEndedAtMs ?? null, attachments?.screenshotImage ?? null);
-      }
-      const remove = db.prepare('DELETE FROM manuscripts WHERE id = ?');
-      for (const id of this.savedManuscripts.keys()) if (!ids.has(id)) remove.run(id);
-      const upsertTerm = db.prepare(`
-        INSERT INTO lexicon (id, term, hint, aliases, position, app_group, match_count, last_matched_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET term=excluded.term, hint=excluded.hint, aliases=excluded.aliases,
-          position=excluded.position, app_group=excluded.app_group, match_count=excluded.match_count,
-          last_matched_at=excluded.last_matched_at, created_at=excluded.created_at
-      `);
-      const termIDs = new Set<string>();
-      this.library.lexicon.forEach((entry, index) => {
-        termIDs.add(entry.id);
-        if (this.savedLexicon.get(entry.id) === JSON.stringify([index, entry])) return;
-        upsertTerm.run(entry.id, entry.term, entry.hint, JSON.stringify(entry.aliases || []), index,
-          entry.group ?? null, entry.matchCount ?? 0, entry.lastMatchedAt ?? null, entry.createdAt ?? null);
-      });
-      const removeTerm = db.prepare('DELETE FROM lexicon WHERE id = ?');
-      for (const id of this.savedLexicon.keys()) if (!termIDs.has(id)) removeTerm.run(id);
-      if (this.savedSettings !== JSON.stringify(this.settings)) {
-        db.prepare('DELETE FROM settings WHERE key != ?').run(STATISTICS_START);
-        const insert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
-        for (const [key, value] of Object.entries(this.settings)) insert.run(key, JSON.stringify(value));
-      }
-      if (!initialize && this.syncConfig && this.hlcClock) {
-        this.recordLocalSyncChanges(db, ids, termIDs, media);
+      const result = fn(db);
+      if (this.sync.isConfigured && this.sync.hlcClock) {
+        this.sync.saveHlcState(db, this.sync.hlcClock);
       }
       db.exec('COMMIT');
-      this._libraryVersion += 1;
-      this.pendingPrunedIds.clear();
-      this.audioIds = new Set([...this.audioIds].filter(id => ids.has(id)));
-      if (media?.audioOpus?.byteLength) this.audioIds.add(media.id);
-      for (const item of this.library.manuscripts) {
-        if (this.audioIds.has(item.id)) item.hasAudio = true;
-        else delete item.hasAudio;
-      }
-      this.remember();
-      if (!initialize && this.syncConfig) this.onLocalPersisted?.();
+      return result;
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}
       throw error;
     }
   }
 
-  /** Metadata, optional recordings and screenshots, pruning and preferences commit as one unit. */
+  private upsertManuscriptRow(db: DatabaseSync, item: Manuscript, media?: ManuscriptMedia) {
+    const attachments = media?.id === item.id ? media : undefined;
+    db.prepare(`
+      INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        date=excluded.date, occurred_at=excluded.occurred_at,
+        audio_opus=COALESCE(excluded.audio_opus, manuscripts.audio_opus),
+        seconds=excluded.seconds, application=excluded.application, original=excluded.original,
+        asr_results=excluded.asr_results, text=excluded.text, polished=excluded.polished,
+        user_edited=excluded.user_edited, delivery_note=excluded.delivery_note, audio_warning=excluded.audio_warning,
+        recording_ended_at_ms=COALESCE(excluded.recording_ended_at_ms, manuscripts.recording_ended_at_ms),
+        screenshot_image=COALESCE(excluded.screenshot_image, manuscripts.screenshot_image)
+    `).run(
+      item.id,
+      item.date,
+      manuscriptDate(item.date).toISOString(),
+      attachments?.audioData ?? null,
+      item.seconds,
+      item.application,
+      item.original,
+      JSON.stringify(item.asrResults || []),
+      item.text,
+      item.polished ? 1 : 0,
+      item.userEdited ? 1 : 0,
+      item.deliveryNote ?? null,
+      item.audioWarning ?? null,
+      item.recordingEndedAtMs ?? null,
+      attachments?.screenshotImage ?? null,
+    );
+  }
+
+  private upsertTermRow(db: DatabaseSync, entry: Term, position: number) {
+    db.prepare(`
+      INSERT INTO lexicon (id, term, hint, aliases, position, app_group, match_count, last_matched_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET term=excluded.term, hint=excluded.hint, aliases=excluded.aliases,
+        position=excluded.position, app_group=excluded.app_group, match_count=excluded.match_count,
+        last_matched_at=excluded.last_matched_at, created_at=excluded.created_at
+    `).run(
+      entry.id,
+      entry.term,
+      entry.hint ?? '',
+      JSON.stringify(entry.aliases || []),
+      position,
+      entry.group ?? null,
+      entry.matchCount ?? 0,
+      entry.lastMatchedAt ?? null,
+      entry.createdAt ?? null,
+    );
+  }
+
+  private writeDatabase(media?: ManuscriptMedia, initialize = false) {
+    const db = this.openDatabase();
+    if (media && !this.library.manuscripts.some(item => item.id === media.id &&
+        (media.audioData?.byteLength || media.screenshotImage?.byteLength) &&
+        (!media.screenshotImage?.byteLength || item.recordingEndedAtMs))) throw new Error('录音或截图没有对应的文稿。');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (initialize) this.migrateSchema(db, 0);
+      const ids = new Set<string>();
+      for (const item of this.library.manuscripts) {
+        ids.add(item.id);
+        if (this.savedManuscripts.get(item.id) === this.serialized(item) && media?.id !== item.id) continue;
+        this.upsertManuscriptRow(db, item, media);
+      }
+      const remove = db.prepare('DELETE FROM manuscripts WHERE id = ?');
+      for (const id of this.savedManuscripts.keys()) if (!ids.has(id)) remove.run(id);
+
+      const termIDs = new Set<string>();
+      this.library.lexicon.forEach((entry, index) => {
+        termIDs.add(entry.id);
+        if (this.savedLexicon.get(entry.id) === JSON.stringify([index, entry])) return;
+        this.upsertTermRow(db, entry, index);
+      });
+      const removeTerm = db.prepare('DELETE FROM lexicon WHERE id = ?');
+      for (const id of this.savedLexicon.keys()) if (!termIDs.has(id)) removeTerm.run(id);
+
+      if (this.savedSettings !== JSON.stringify(this.settings)) {
+        db.prepare('DELETE FROM settings WHERE key != ?').run(STATISTICS_START);
+        const insert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+        for (const [key, value] of Object.entries(this.settings)) insert.run(key, JSON.stringify(value));
+      }
+      if (!initialize && this.sync.isConfigured) {
+        this.recordLocalSyncChanges(db, ids, termIDs, media);
+      }
+      db.exec('COMMIT');
+      this._libraryVersion += 1;
+      this.pendingPrunedIds.clear();
+      this.audioIds = new Set([...this.audioIds].filter(id => ids.has(id)));
+      if (media?.audioData?.byteLength) this.audioIds.add(media.id);
+      for (const item of this.library.manuscripts) {
+        if (this.audioIds.has(item.id)) item.hasAudio = true;
+        else delete item.hasAudio;
+      }
+      this.remember();
+      if (!initialize && this.sync.isConfigured) this.onLocalPersisted?.();
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  }
+
+  /** Atomically inserts/updates one manuscript, optional attachments, optional retention pruning, and matched term counters. */
+  upsertManuscript(
+    item: Manuscript,
+    media?: ManuscriptMedia,
+    options?: { bumpMatches?: Set<string>; nowMs?: number },
+  ): Manuscript {
+    validateManuscript(item);
+    if (media && (media.id !== item.id || (!media.audioData?.byteLength && !media.screenshotImage?.byteLength) || (media.screenshotImage?.byteLength && !item.recordingEndedAtMs))) {
+      throw new Error('录音或截图没有对应的文稿。');
+    }
+    const storedItem: Manuscript = structuredClone(item);
+    const nowMs = options?.nowMs ?? Date.now();
+    const bumpIds = options?.bumpMatches;
+    const expiredIds = this.computeExpiredIds([storedItem, ...this.library.manuscripts.filter(m => m.id !== storedItem.id)]);
+
+    const bumpedTerms: { index: number; prev: Term; next: Term }[] = [];
+    if (bumpIds?.size) {
+      this.library.lexicon.forEach((entry, index) => {
+        if (bumpIds.has(entry.id)) {
+          bumpedTerms.push({
+            index,
+            prev: entry,
+            next: { ...entry, matchCount: (entry.matchCount ?? 0) + 1, lastMatchedAt: nowMs },
+          });
+        }
+      });
+    }
+
+    this.runTx(db => {
+      if (!expiredIds.has(storedItem.id)) {
+        this.upsertManuscriptRow(db, storedItem, media);
+        this.sync.recordManuscriptUpsert(db, storedItem, media);
+      }
+      const delStmt = db.prepare('DELETE FROM manuscripts WHERE id = ?');
+      for (const id of expiredIds) {
+        delStmt.run(id);
+        this.sync.recordManuscriptPrune(db, id);
+      }
+      if (bumpedTerms.length) {
+        const activeKeys = this.activeTermKeys();
+        for (const { index, prev, next } of bumpedTerms) {
+          this.upsertTermRow(db, next, index);
+          this.sync.recordTermUpsert(db, next, index, prev, activeKeys);
+        }
+      }
+    });
+
+    const nextManuscripts = [storedItem, ...this.library.manuscripts.filter(m => m.id !== storedItem.id)]
+      .filter(m => !expiredIds.has(m.id));
+    let nextLexicon = this.library.lexicon;
+    if (bumpedTerms.length) {
+      const byIndex = new Map(bumpedTerms.map(t => [t.index, t.next]));
+      nextLexicon = this.library.lexicon.map((entry, idx) => byIndex.get(idx) ?? entry);
+    }
+    this.library = { manuscripts: nextManuscripts, lexicon: nextLexicon };
+    if (!expiredIds.has(storedItem.id)) {
+      this.rememberManuscript(storedItem, Boolean(media?.audioData?.byteLength));
+    }
+    for (const id of expiredIds) this.forgetManuscript(id);
+    for (const { index, next } of bumpedTerms) this.rememberTerm(next, index);
+    this._libraryVersion += 1;
+    if (this.sync.isConfigured) this.onLocalPersisted?.();
+    return storedItem;
+  }
+
+  /** Atomically updates text/metadata fields on an existing manuscript without touching unrelated rows or attachments. */
+  updateManuscriptText(
+    id: string,
+    text: string,
+    patch?: { polished?: boolean; userEdited?: boolean; deliveryNote?: string; application?: string },
+  ): Manuscript | undefined {
+    if (this.error) throw new Error(this.error);
+    const existing = this.library.manuscripts.find(m => m.id === id);
+    if (!existing) return undefined;
+    const updated: Manuscript = {
+      ...existing,
+      text,
+      ...(patch?.polished !== undefined ? { polished: patch.polished } : {}),
+      ...(patch?.userEdited !== undefined ? { userEdited: patch.userEdited } : {}),
+      ...(patch?.deliveryNote !== undefined ? { deliveryNote: patch.deliveryNote } : {}),
+      ...(patch?.application !== undefined ? { application: patch.application } : {}),
+    };
+    validateManuscript(updated);
+    this.runTx(db => {
+      this.upsertManuscriptRow(db, updated);
+      this.sync.recordManuscriptUpsert(db, updated);
+    });
+    this.library = {
+      ...this.library,
+      manuscripts: this.library.manuscripts.map(m => (m.id === id ? updated : m)),
+    };
+    this.rememberManuscript(updated);
+    this._libraryVersion += 1;
+    if (this.sync.isConfigured) this.onLocalPersisted?.();
+    return updated;
+  }
+
+  /** Atomically deletes a single manuscript and records a sync tombstone if sync is enabled. */
+  deleteManuscript(id: string): boolean {
+    if (this.error) throw new Error(this.error);
+    const exists = this.library.manuscripts.some(m => m.id === id);
+    if (!exists) return false;
+    this.runTx(db => {
+      db.prepare('DELETE FROM manuscripts WHERE id = ?').run(id);
+      this.sync.recordManuscriptDelete(db, id);
+    });
+    this.library = {
+      ...this.library,
+      manuscripts: this.library.manuscripts.filter(m => m.id !== id),
+    };
+    this.forgetManuscript(id);
+    this._libraryVersion += 1;
+    if (this.sync.isConfigured) this.onLocalPersisted?.();
+    return true;
+  }
+
+  /** Atomically inserts or updates a single lexicon term inside SQLite. */
+  upsertTerm(entry: Term): Term {
+    const stored: Term = structuredClone(entry);
+    validateTerm(stored);
+    const prevIdx = this.library.lexicon.findIndex(item => item.id === stored.id);
+    const prev = prevIdx >= 0 ? this.library.lexicon[prevIdx] : undefined;
+    const index = prevIdx >= 0 ? prevIdx : this.library.lexicon.length;
+    const nextLexicon = prevIdx >= 0
+      ? this.library.lexicon.map((item, i) => (i === prevIdx ? stored : item))
+      : [...this.library.lexicon, stored];
+    const activeKeys = new Set<string>();
+    for (const t of nextLexicon) {
+      const k = this.sync.lexiconIdentityKey(t);
+      if (k) activeKeys.add(k);
+    }
+
+    this.runTx(db => {
+      this.upsertTermRow(db, stored, index);
+      this.sync.recordTermUpsert(db, stored, index, prev, activeKeys);
+    });
+    this.library = { ...this.library, lexicon: nextLexicon };
+    this.rememberTerm(stored, index);
+    this._libraryVersion += 1;
+    if (this.sync.isConfigured) this.onLocalPersisted?.();
+    return stored;
+  }
+
+  /** Atomically appends newly learned terms without overwriting concurrent remote sync changes. */
+  addTerms(entries: Term[]): Term[] {
+    if (this.error) throw new Error(this.error);
+    if (!entries.length) return [];
+    const cloned = entries.map(e => structuredClone(e));
+    for (const item of cloned) validateTerm(item);
+
+    const added: Term[] = [];
+    this.runTx(db => {
+      const existingRows = db.prepare('SELECT id, term, app_group, position FROM lexicon ORDER BY position').all();
+      const seenKeys = new Set<string>();
+      const seenIds = new Set<string>();
+      let nextPos = 0;
+      for (const row of existingRows) {
+        seenIds.add(String(row.id));
+        const key = this.sync.lexiconIdentityKey({
+          term: String(row.term),
+          group: row.app_group === null ? undefined : (row.app_group as TermGroup),
+        });
+        if (key) seenKeys.add(key);
+        nextPos = Math.max(nextPos, Number(row.position) + 1);
+      }
+      const activeKeys = new Set(seenKeys);
+      for (const item of cloned) {
+        const key = this.sync.lexiconIdentityKey(item);
+        if (!key || seenKeys.has(key) || seenIds.has(item.id)) continue;
+        seenKeys.add(key);
+        seenIds.add(item.id);
+        activeKeys.add(key);
+        const pos = nextPos++;
+        this.upsertTermRow(db, item, pos);
+        this.sync.recordTermUpsert(db, item, pos, undefined, activeKeys);
+        added.push(item);
+      }
+    });
+
+    if (added.length) {
+      this.library = { ...this.library, lexicon: [...this.library.lexicon, ...added] };
+      this.rememberLexicon();
+      this._libraryVersion += 1;
+      if (this.sync.isConfigured) this.onLocalPersisted?.();
+    }
+    return added;
+  }
+
+  /** Atomically deletes lexicon terms by ID without clobbering concurrent remote sync changes. */
+  deleteTerms(ids: string[]): void {
+    if (this.error) throw new Error(this.error);
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    const removedEntries = this.library.lexicon.filter(t => idSet.has(t.id));
+    if (!removedEntries.length) return;
+
+    const remaining = this.library.lexicon.filter(t => !idSet.has(t.id));
+    const remainingKeys = new Set<string>();
+    for (const t of remaining) {
+      const k = this.sync.lexiconIdentityKey(t);
+      if (k) remainingKeys.add(k);
+    }
+
+    this.runTx(db => {
+      const delStmt = db.prepare('DELETE FROM lexicon WHERE id = ?');
+      for (const entry of removedEntries) {
+        delStmt.run(entry.id);
+        this.sync.recordTermDelete(db, entry, remainingKeys);
+      }
+    });
+
+    this.library = { ...this.library, lexicon: remaining };
+    this.rememberLexicon();
+    this._libraryVersion += 1;
+    if (this.sync.isConfigured) this.onLocalPersisted?.();
+  }
+
+  /** Atomically increments match counts for matched lexicon terms. */
+  bumpTermMatches(ids: Set<string>, nowMs = Date.now()): void {
+    if (this.error) throw new Error(this.error);
+    if (!ids.size) return;
+    const bumped: { index: number; prev: Term; next: Term }[] = [];
+    this.library.lexicon.forEach((entry, index) => {
+      if (ids.has(entry.id)) {
+        bumped.push({
+          index,
+          prev: entry,
+          next: { ...entry, matchCount: (entry.matchCount ?? 0) + 1, lastMatchedAt: nowMs },
+        });
+      }
+    });
+    if (!bumped.length) return;
+
+    this.runTx(db => {
+      const activeKeys = this.activeTermKeys();
+      for (const { index, prev, next } of bumped) {
+        this.upsertTermRow(db, next, index);
+        this.sync.recordTermUpsert(db, next, index, prev, activeKeys);
+      }
+    });
+    const byIndex = new Map(bumped.map(b => [b.index, b.next]));
+    this.library = { ...this.library, lexicon: this.library.lexicon.map((entry, idx) => byIndex.get(idx) ?? entry) };
+    for (const { index, next } of bumped) this.rememberTerm(next, index);
+    this._libraryVersion += 1;
+    if (this.sync.isConfigured) this.onLocalPersisted?.();
+  }
+
+  /** Atomically persists updated settings and prunes any manuscripts beyond the retention window. */
+  updateSettings(next: Settings): { prunedIds: string[] } {
+    if (this.error) throw new Error(this.error);
+    const cloned = structuredClone(next);
+    validateSettings(cloned);
+    const expiredIds = this.computeExpiredIds(this.library.manuscripts, cloned.retention);
+
+    this.runTx(db => {
+      db.prepare('DELETE FROM settings WHERE key != ?').run(STATISTICS_START);
+      const insert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+      for (const [key, value] of Object.entries(cloned)) insert.run(key, JSON.stringify(value));
+      if (expiredIds.size) {
+        const delStmt = db.prepare('DELETE FROM manuscripts WHERE id = ?');
+        for (const id of expiredIds) {
+          delStmt.run(id);
+          this.sync.recordManuscriptPrune(db, id);
+        }
+      }
+    });
+
+    this.settings = cloned;
+    this.savedSettings = JSON.stringify(cloned);
+    if (expiredIds.size) {
+      this.library = {
+        ...this.library,
+        manuscripts: this.library.manuscripts.filter(item => !expiredIds.has(item.id)),
+      };
+      for (const id of expiredIds) this.forgetManuscript(id);
+      this._libraryVersion += 1;
+      if (this.sync.isConfigured) this.onLocalPersisted?.();
+    }
+    return { prunedIds: [...expiredIds] };
+  }
+
+  /** Compatibility snapshot commit (used by legacy callers/tests that mutate store.library directly). */
   persist(media?: ManuscriptMedia) {
     if (this.error) throw new Error(this.error);
-    parseLibrary(this.library); validateSettings(this.settings);
+    parseLibrary(this.library);
+    validateSettings(this.settings);
     this.writeDatabase(media);
+  }
+
+  private computeExpiredIds(manuscripts: Manuscript[], retention = this.settings.retention): Set<string> {
+    const expired = new Set<string>();
+    if (retention) {
+      const cutoff = cocoaNow() - retention * 86400;
+      for (const item of manuscripts) {
+        if (item.date < cutoff) expired.add(item.id);
+      }
+    }
+    return expired;
   }
 
   private migrateSchema(db: DatabaseSync, version: number) {
@@ -454,83 +798,19 @@ export class LibraryStore {
   }
 
   recordAppInput(event: AppInputEvent) {
-    if (this.error || !this.db) throw new Error('本机统计暂不可用。');
-    // An early dispatch event survives cancellation. A later verification can
-    // upgrade it without changing the target, timestamp or character count.
-    this.db.prepare(`
-      INSERT INTO app_input_events VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(event_id) DO UPDATE SET delivery_status = 'confirmed'
-      WHERE excluded.delivery_status = 'confirmed' AND delivery_status = 'unverified'
-    `).run(event.eventId, event.occurredAtMs, event.appKey, event.appName, event.characters, event.confirmed ? 'confirmed' : 'unverified');
+    this.usage.recordAppInput(event);
   }
 
   startLlmCall(purpose: LLMPurpose, model: string): string | undefined {
-    if (this.error || !this.db) return undefined;
-    const callId = randomUUID();
-    try {
-      this.db.prepare(`
-        INSERT INTO llm_usage_events (call_id, started_at_ms, purpose, model, status)
-        VALUES (?, ?, ?, ?, 'pending')
-      `).run(callId, Date.now(), purpose, model);
-      return callId;
-    } catch {
-      return undefined;
-    }
+    return this.usage.startLlmCall(purpose, model);
   }
 
   finishLlmCall(callId: string | undefined, status: 'response' | 'request_error', usage?: Record<string, unknown>) {
-    if (!callId || this.error || !this.db) return;
-    const count = (value: unknown): number | null =>
-      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
-    const inputTokens = count(usage?.prompt_tokens);
-    const outputTokens = count(usage?.completion_tokens);
-    let total = count(usage?.total_tokens);
-    if (total === null && inputTokens !== null && outputTokens !== null) {
-      const sum = inputTokens + outputTokens;
-      total = Number.isSafeInteger(sum) ? sum : null;
-    }
-    try {
-      this.db.prepare(`
-        UPDATE llm_usage_events SET status = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?
-        WHERE call_id = ?
-      `).run(status, inputTokens, outputTokens, total, callId);
-    } catch { /* Usage tracking never interrupts text generation. */ }
+    this.usage.finishLlmCall(callId, status, usage);
   }
 
   dailyUsage(day: string): DailyUsage {
-    if (this.error || !this.db) throw new Error('本机统计暂不可用。');
-    const db = this.db;
-    const start = localDayDate(day).getTime();
-    const end = localDayDate(shiftLocalDay(day, 1)).getTime();
-    const previous = localDayDate(shiftLocalDay(day, -1)).getTime();
-    const activated = Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(STATISTICS_START)?.value);
-    if (!Number.isSafeInteger(activated) || activated < 1) throw new Error('本机统计的启用日期不可用。');
-    const coverage = activated >= end ? 'unrecorded' : activated > start ? 'partial' : 'recorded';
-    const apps = db.prepare(`
-      SELECT app_key, max(app_name) AS app_name, sum(character_count) AS sent,
-        sum(CASE WHEN delivery_status = 'confirmed' THEN character_count ELSE 0 END) AS confirmed
-      FROM app_input_events WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
-      GROUP BY app_key ORDER BY sent DESC, app_key
-    `).all(start, end).map(row => {
-      const sent = Number(row.sent), confirmed = Number(row.confirmed);
-      return { appKey: String(row.app_key), name: String(row.app_name), sent, confirmed, unverified: sent - confirmed };
-    });
-    const previousSent = activated <= previous && end <= Date.now()
-      ? Number(db.prepare('SELECT coalesce(sum(character_count), 0) AS sent FROM app_input_events WHERE occurred_at_ms >= ? AND occurred_at_ms < ?').get(previous, start)!.sent)
-      : null;
-    const byPurpose: DailyUsage['llm']['byPurpose'] = { polish: 0, hotword_extract: 0, translate: 0 };
-    let unknown = 0, total = 0, measured = 0;
-    for (const row of db.prepare(`
-      SELECT purpose, sum(total_tokens) AS total, count(total_tokens) AS measured, count(*) AS calls
-      FROM llm_usage_events WHERE started_at_ms >= ? AND started_at_ms < ? GROUP BY purpose
-    `).all(start, end)) {
-      byPurpose[row.purpose as LLMPurpose] = row.total === null ? null : Number(row.total);
-      unknown += Number(row.calls) - Number(row.measured);
-      total += Number(row.total ?? 0);
-      measured += Number(row.measured);
-    }
-    return { coverage, apps, sent: apps.reduce((sum, item) => sum + item.sent, 0), previousSent,
-      llm: { byPurpose, unknown, total: unknown > 0 && measured === 0 ? null : total } };
+    return this.usage.dailyUsage(day);
   }
 
   getAudio(id: string): Buffer | undefined {
@@ -548,98 +828,16 @@ export class LibraryStore {
     return attachments;
   }
 
-  prune() {
-    if (this.settings.retention) {
-      const cutoff = cocoaNow() - this.settings.retention * 86400;
-      const kept: Manuscript[] = [];
-      for (const item of this.library.manuscripts) {
-        if (item.date >= cutoff) kept.push(item);
-        else this.pendingPrunedIds.add(item.id);
-      }
-      this.library.manuscripts = kept;
+  prune(): string[] {
+    const expiredIds = this.computeExpiredIds(this.library.manuscripts);
+    if (!expiredIds.size) return [];
+    const kept: Manuscript[] = [];
+    for (const item of this.library.manuscripts) {
+      if (!expiredIds.has(item.id)) kept.push(item);
+      else this.pendingPrunedIds.add(item.id);
     }
-  }
-
-  private nowSyncMs(): number {
-    return Math.floor(this.syncConfig?.nowFn ? this.syncConfig.nowFn() : Date.now());
-  }
-
-  private readSyncEntryRow(db: DatabaseSync, collection: SyncCollection, recordKey: string): SyncEntryRow | undefined {
-    const row = db.prepare(`
-      SELECT collection, record_key, local_id, version_hlc, origin_device_id, deleted, deleted_at_ms, updated_at_ms, meta_json
-      FROM sync_entries WHERE collection = ? AND record_key = ?
-    `).get(collection, recordKey);
-    if (!row) return undefined;
-    let meta: Record<string, unknown> = {};
-    try { meta = JSON.parse(String(row.meta_json || '{}')) as Record<string, unknown>; } catch { meta = {}; }
-    return {
-      collection: row.collection as SyncCollection,
-      recordKey: String(row.record_key),
-      localId: row.local_id === null ? null : String(row.local_id),
-      versionHlc: String(row.version_hlc),
-      originDeviceId: String(row.origin_device_id),
-      deleted: Number(row.deleted) === 1,
-      deletedAtMs: row.deleted_at_ms === null ? null : Number(row.deleted_at_ms),
-      updatedAtMs: Number(row.updated_at_ms),
-      meta,
-    };
-  }
-
-  private writeSyncEntryRow(db: DatabaseSync, entry: SyncEntryRow) {
-    db.prepare(`
-      INSERT INTO sync_entries (collection, record_key, local_id, version_hlc, origin_device_id, deleted, deleted_at_ms, updated_at_ms, meta_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(collection, record_key) DO UPDATE SET
-        local_id=excluded.local_id,
-        version_hlc=excluded.version_hlc,
-        origin_device_id=excluded.origin_device_id,
-        deleted=excluded.deleted,
-        deleted_at_ms=excluded.deleted_at_ms,
-        updated_at_ms=excluded.updated_at_ms,
-        meta_json=excluded.meta_json
-    `).run(
-      entry.collection,
-      entry.recordKey,
-      entry.localId,
-      entry.versionHlc,
-      entry.originDeviceId,
-      entry.deleted ? 1 : 0,
-      entry.deletedAtMs,
-      entry.updatedAtMs,
-      JSON.stringify(entry.meta || {}),
-    );
-  }
-
-  private saveHlcState(db: DatabaseSync, clock: HlcClock) {
-    const snap = clock.snapshot();
-    const upsert = db.prepare('INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-    upsert.run('hlc_last_ms', String(snap.lastMs));
-    upsert.run('hlc_counter', String(snap.counter));
-  }
-
-  private detectAudioFormat(bytes: Uint8Array): string {
-    if (bytes.byteLength >= 4) {
-      if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) return 'flac';
-      if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return 'ogg';
-      if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return 'wav';
-    }
-    return 'bin';
-  }
-
-  private detectImageFormat(bytes: Uint8Array): string {
-    if (bytes.byteLength >= 12 && Buffer.from(bytes.subarray(4, 12)).toString('ascii') === 'ftypavif') return 'avif';
-    if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) return 'jpeg';
-    if (bytes.byteLength >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png';
-    return 'bin';
-  }
-
-  private buildBlobRef(keyMacKey: Buffer, bytes: Uint8Array, format: string) {
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    return {
-      blob_id: computeBlobId(keyMacKey, sha256),
-      format,
-      size_bytes: bytes.byteLength,
-    };
+    this.library.manuscripts = kept;
+    return [...expiredIds];
   }
 
   private recordLocalSyncChanges(
@@ -648,305 +846,60 @@ export class LibraryStore {
     currentTermIds: Set<string>,
     media?: ManuscriptMedia,
   ) {
-    const config = this.syncConfig;
-    const clock = this.hlcClock;
-    if (!config || !clock) return;
-    const nowMs = this.nowSyncMs();
+    if (!this.sync.isConfigured || !this.sync.hlcClock) return;
+    const nowMs = this.sync.nowSyncMs();
 
     for (const item of this.library.manuscripts) {
       if (this.savedManuscripts.get(item.id) === this.serialized(item) && media?.id !== item.id) continue;
-      const existing = this.readSyncEntryRow(db, 'manuscript', item.id);
-      const meta: Record<string, unknown> = { ...(existing?.meta ?? {}) };
-      if (!meta.sourceDeviceId) meta.sourceDeviceId = config.deviceId;
-      if (media?.id === item.id) {
-        if (media.audioOpus?.byteLength) {
-          meta.audioBlob = this.buildBlobRef(config.keyMacKey, media.audioOpus, this.detectAudioFormat(media.audioOpus));
-        }
-        if (media.screenshotImage?.byteLength) {
-          meta.screenshotBlob = this.buildBlobRef(config.keyMacKey, media.screenshotImage, this.detectImageFormat(media.screenshotImage));
-        }
-      }
-      this.writeSyncEntryRow(db, {
-        collection: 'manuscript',
-        recordKey: item.id,
-        localId: item.id,
-        versionHlc: clock.tick(),
-        originDeviceId: config.deviceId,
-        deleted: false,
-        deletedAtMs: null,
-        updatedAtMs: nowMs,
-        meta,
-      });
-      db.prepare('DELETE FROM sync_pruned WHERE manuscript_id = ?').run(item.id);
+      this.sync.recordManuscriptUpsert(db, item, media, nowMs);
     }
 
     for (const oldId of this.savedManuscripts.keys()) {
       if (currentManuscriptIds.has(oldId)) continue;
-      const existing = this.readSyncEntryRow(db, 'manuscript', oldId);
       if (this.pendingPrunedIds.has(oldId)) {
-        // Retention pruning is strictly local; never propagate a global deletion tombstone.
-        db.prepare('INSERT OR REPLACE INTO sync_pruned (manuscript_id, pruned_at_ms, pruned_version_hlc) VALUES (?, ?, ?)')
-          .run(oldId, nowMs, existing?.versionHlc ?? null);
-        db.prepare("DELETE FROM sync_entries WHERE collection = 'manuscript' AND record_key = ?").run(oldId);
-        db.prepare("DELETE FROM sync_hub_acked WHERE collection = 'manuscript' AND record_key = ?").run(oldId);
+        this.sync.recordManuscriptPrune(db, oldId, nowMs);
       } else {
-        this.writeSyncEntryRow(db, {
-          collection: 'manuscript',
-          recordKey: oldId,
-          localId: oldId,
-          versionHlc: clock.tick(),
-          originDeviceId: config.deviceId,
-          deleted: true,
-          deletedAtMs: nowMs,
-          updatedAtMs: nowMs,
-          meta: existing?.meta ?? {},
-        });
+        this.sync.recordManuscriptDelete(db, oldId, nowMs);
       }
     }
 
-    const activeTermKeys = new Set<string>();
-    for (const entry of this.library.lexicon) {
-      const idKey = this.lexiconIdentityKey(entry);
-      if (idKey) activeTermKeys.add(idKey);
-    }
-
+    const activeKeys = this.activeTermKeys();
     this.library.lexicon.forEach((entry, index) => {
       if (this.savedLexiconContent.get(entry.id) === JSON.stringify(entry)) return;
-      const oldEntry = this.savedLexiconEntries.get(entry.id);
-      const oldIdKey = oldEntry ? this.lexiconIdentityKey(oldEntry) : '';
-      const newIdKey = this.lexiconIdentityKey(entry);
-      if (oldEntry && oldIdKey && newIdKey && oldIdKey !== newIdKey && !activeTermKeys.has(oldIdKey)) {
-        const oldRk = computeLexiconRecordKey(config.keyMacKey, oldEntry.term, oldEntry.group);
-        const oldMeta = this.readSyncEntryRow(db, 'lexicon', oldRk)?.meta ?? {};
-        this.writeSyncEntryRow(db, {
-          collection: 'lexicon',
-          recordKey: oldRk,
-          localId: null,
-          versionHlc: clock.tick(),
-          originDeviceId: config.deviceId,
-          deleted: true,
-          deletedAtMs: nowMs,
-          updatedAtMs: nowMs,
-          meta: oldMeta,
-        });
-      }
-      if (!newIdKey) return;
-
-      const rk = computeLexiconRecordKey(config.keyMacKey, entry.term, entry.group);
-      const existing = this.readSyncEntryRow(db, 'lexicon', rk);
-      const isRenameOrRevive = !oldEntry || oldIdKey !== newIdKey || Boolean(existing?.deleted);
-      const meta: Record<string, unknown> = existing?.deleted
-        ? (existing.meta.unknownFields ? { unknownFields: existing.meta.unknownFields } : {})
-        : { ...(existing?.meta ?? {}) };
-      const deviceCounts = isRenameOrRevive
-        ? (entry.matchCount ? { [config.deviceId]: entry.matchCount } : {})
-        : { ...(meta.deviceCounts as Record<string, number> | undefined) };
-      if (!isRenameOrRevive && oldEntry) {
-        const prevKnownTotal = oldEntry.matchCount ?? 0;
-        const currentTotal = entry.matchCount ?? 0;
-        const delta = currentTotal - prevKnownTotal;
-        if (delta !== 0) {
-          deviceCounts[config.deviceId] = Math.max(0, (deviceCounts[config.deviceId] ?? 0) + delta);
-        }
-      }
-      meta.deviceCounts = deviceCounts;
-
-      const removedSet = isRenameOrRevive
-        ? new Set<string>()
-        : new Set<string>(Array.isArray(meta.removedAliases) ? meta.removedAliases.map(String) : []);
-      const currentAliases = new Set((entry.aliases ?? []).map(a => termKey(a)).filter(Boolean));
-      if (!isRenameOrRevive && oldEntry) {
-        for (const prevAlias of oldEntry.aliases ?? []) {
-          const ak = termKey(prevAlias);
-          if (ak && !currentAliases.has(ak)) removedSet.add(ak);
-        }
-      }
-      for (const ak of currentAliases) removedSet.delete(ak);
-      meta.removedAliases = [...removedSet].sort();
-      meta.positionHint = index;
-
-      const versionHlc = clock.tick();
-      const intentChanged = isRenameOrRevive || !existing?.meta.intentHlc || this.lexiconIntentChanged(oldEntry, entry);
-      meta.intentHlc = intentChanged ? versionHlc : existing!.meta.intentHlc;
-
-      this.writeSyncEntryRow(db, {
-        collection: 'lexicon',
-        recordKey: rk,
-        localId: entry.id,
-        versionHlc,
-        originDeviceId: config.deviceId,
-        deleted: false,
-        deletedAtMs: null,
-        updatedAtMs: nowMs,
-        meta,
-      });
+      this.sync.recordTermUpsert(db, entry, index, this.savedLexiconEntries.get(entry.id), activeKeys, nowMs);
     });
 
     for (const [oldId, oldEntry] of this.savedLexiconEntries.entries()) {
       if (currentTermIds.has(oldId)) continue;
-      const oldIdKey = this.lexiconIdentityKey(oldEntry);
-      if (!oldIdKey || activeTermKeys.has(oldIdKey)) continue;
-      const oldRk = computeLexiconRecordKey(config.keyMacKey, oldEntry.term, oldEntry.group);
-      const existing = this.readSyncEntryRow(db, 'lexicon', oldRk);
-      this.writeSyncEntryRow(db, {
-        collection: 'lexicon',
-        recordKey: oldRk,
-        localId: null,
-        versionHlc: clock.tick(),
-        originDeviceId: config.deviceId,
-        deleted: true,
-        deletedAtMs: nowMs,
-        updatedAtMs: nowMs,
-        meta: existing?.meta ?? {},
-      });
+      this.sync.recordTermDelete(db, oldEntry, activeKeys, nowMs);
     }
 
-    this.saveHlcState(db, clock);
+    this.sync.saveHlcState(db, this.sync.hlcClock);
   }
 
   configureSync(config: StoreSyncConfig | null) {
-    if (this.error) throw new Error(this.error);
-    this.syncConfig = config;
-    if (!config) {
-      this.hlcClock = null;
-      return;
-    }
-    const db = this.openDatabase();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const storedVaultRow = db.prepare("SELECT value FROM sync_state WHERE key = 'vault_id'").get();
-      const storedVaultId = storedVaultRow ? String(storedVaultRow.value) : '';
-      if (storedVaultId && storedVaultId !== config.vaultId) {
-        db.exec('DELETE FROM sync_entries');
-        db.exec('DELETE FROM sync_hub_cursors');
-        db.exec('DELETE FROM sync_hub_acked');
-        db.exec('DELETE FROM sync_pruned');
-        db.exec("DELETE FROM sync_state WHERE key IN ('hlc_last_ms', 'hlc_counter')");
-      }
-      db.prepare("INSERT INTO sync_state (key, value) VALUES ('vault_id', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-        .run(config.vaultId);
-
-      const lastMsRow = db.prepare("SELECT value FROM sync_state WHERE key = 'hlc_last_ms'").get();
-      const counterRow = db.prepare("SELECT value FROM sync_state WHERE key = 'hlc_counter'").get();
-      const clock = new HlcClock(
-        config.deviceId,
-        {
-          lastMs: lastMsRow ? Number(lastMsRow.value) : 0,
-          counter: counterRow ? Number(counterRow.value) : 0,
-        },
-        config.nowFn,
-      );
-      this.hlcClock = clock;
-      const nowMs = this.nowSyncMs();
-
-      for (const item of this.library.manuscripts) {
-        if (!this.readSyncEntryRow(db, 'manuscript', item.id)) {
-          const att = db.prepare('SELECT audio_opus, screenshot_image FROM manuscripts WHERE id = ?').get(item.id);
-          const meta: Record<string, unknown> = { sourceDeviceId: config.deviceId };
-          if (att?.audio_opus instanceof Uint8Array && att.audio_opus.byteLength) {
-            meta.audioBlob = this.buildBlobRef(config.keyMacKey, att.audio_opus, this.detectAudioFormat(att.audio_opus));
-          }
-          if (att?.screenshot_image instanceof Uint8Array && att.screenshot_image.byteLength) {
-            meta.screenshotBlob = this.buildBlobRef(config.keyMacKey, att.screenshot_image, this.detectImageFormat(att.screenshot_image));
-          }
-          this.writeSyncEntryRow(db, {
-            collection: 'manuscript',
-            recordKey: item.id,
-            localId: item.id,
-            versionHlc: clock.tick(),
-            originDeviceId: config.deviceId,
-            deleted: false,
-            deletedAtMs: null,
-            updatedAtMs: nowMs,
-            meta,
-          });
-        }
-      }
-
-      this.library.lexicon.forEach((entry, index) => {
-        if (!termKey(entry.term)) return;
-        const rk = computeLexiconRecordKey(config.keyMacKey, entry.term, entry.group);
-        if (!this.readSyncEntryRow(db, 'lexicon', rk)) {
-          const versionHlc = clock.tick();
-          this.writeSyncEntryRow(db, {
-            collection: 'lexicon',
-            recordKey: rk,
-            localId: entry.id,
-            versionHlc,
-            originDeviceId: config.deviceId,
-            deleted: false,
-            deletedAtMs: null,
-            updatedAtMs: nowMs,
-            meta: {
-              intentHlc: versionHlc,
-              deviceCounts: entry.matchCount ? { [config.deviceId]: entry.matchCount } : {},
-              removedAliases: [],
-              positionHint: index,
-            },
-          });
-        }
-      });
-
-      this.saveHlcState(db, clock);
-      db.exec('COMMIT');
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw error;
-    }
+    this.sync.configureSync(config, this.library);
   }
 
   resetSyncMetadata() {
-    if (this.error) throw new Error(this.error);
-    const db = this.openDatabase();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.exec('DELETE FROM sync_entries');
-      db.exec('DELETE FROM sync_hub_cursors');
-      db.exec('DELETE FROM sync_hub_acked');
-      db.exec('DELETE FROM sync_pruned');
-      db.exec('DELETE FROM sync_state');
-      db.exec('COMMIT');
-      this.syncConfig = null;
-      this.hlcClock = null;
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw error;
-    }
+    this.sync.resetSyncMetadata();
   }
 
   getHubCursor(hubInstanceId: string): SyncHubCursorRow {
-    if (this.error) throw new Error(this.error);
-    const row = this.openDatabase()
-      .prepare('SELECT hub_instance_id, last_pulled_seq, last_sync_at_ms FROM sync_hub_cursors WHERE hub_instance_id = ?')
-      .get(hubInstanceId);
-    if (!row) return { hubInstanceId, lastPulledSeq: 0, lastSyncAtMs: null };
-    return {
-      hubInstanceId: String(row.hub_instance_id),
-      lastPulledSeq: Number(row.last_pulled_seq),
-      lastSyncAtMs: row.last_sync_at_ms === null ? null : Number(row.last_sync_at_ms),
-    };
+    return this.sync.getHubCursor(hubInstanceId);
   }
 
   listHubCursors(): SyncHubCursorRow[] {
-    if (this.error) throw new Error(this.error);
-    return this.openDatabase()
-      .prepare('SELECT hub_instance_id, last_pulled_seq, last_sync_at_ms FROM sync_hub_cursors')
-      .all()
-      .map(row => ({
-        hubInstanceId: String(row.hub_instance_id),
-        lastPulledSeq: Number(row.last_pulled_seq),
-        lastSyncAtMs: row.last_sync_at_ms === null ? null : Number(row.last_sync_at_ms),
-      }));
+    return this.sync.listHubCursors();
   }
 
   getSyncEntry(collection: SyncCollection, recordKey: string): SyncEntryRow | undefined {
-    if (this.error) throw new Error(this.error);
-    return this.readSyncEntryRow(this.openDatabase(), collection, recordKey);
+    return this.sync.getSyncEntry(collection, recordKey);
   }
 
-  saveCachedAttachments(id: string, media: { audioOpus?: Uint8Array; screenshotImage?: Uint8Array }): boolean {
+  saveCachedAttachments(id: string, media: { audioData?: Uint8Array; screenshotImage?: Uint8Array }): boolean {
     if (this.error) throw new Error(this.error);
-    if (!media.audioOpus?.byteLength && !media.screenshotImage?.byteLength) return false;
+    if (!media.audioData?.byteLength && !media.screenshotImage?.byteLength) return false;
     const db = this.openDatabase();
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -960,13 +913,17 @@ export class LibraryStore {
           audio_opus = COALESCE(?, audio_opus),
           screenshot_image = COALESCE(?, screenshot_image)
         WHERE id = ?
-      `).run(media.audioOpus ?? null, media.screenshotImage ?? null, id);
+      `).run(media.audioData ?? null, media.screenshotImage ?? null, id);
       db.exec('COMMIT');
-      if (media.audioOpus?.byteLength) {
+      if (media.audioData?.byteLength) {
         this.audioIds.add(id);
         const item = this.library.manuscripts.find(m => m.id === id);
-        if (item) item.hasAudio = true;
+        if (item) {
+          item.hasAudio = true;
+          this.savedManuscripts.set(item.id, this.serialized(item));
+        }
       }
+      this._libraryVersion += 1;
       return true;
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}
@@ -978,107 +935,29 @@ export class LibraryStore {
     id: string,
     refs: { audioBlob?: Record<string, unknown> | null; screenshotBlob?: Record<string, unknown> | null },
   ): void {
-    if (this.error) throw new Error(this.error);
-    const db = this.openDatabase();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const existing = this.readSyncEntryRow(db, 'manuscript', id);
-      if (existing) {
-        const meta: Record<string, unknown> = { ...existing.meta };
-        const prevAudio = JSON.stringify(existing.meta.audioBlob ?? null);
-        const prevShot = JSON.stringify(existing.meta.screenshotBlob ?? null);
-        if (refs.audioBlob !== undefined) meta.audioBlob = refs.audioBlob;
-        if (refs.screenshotBlob !== undefined) meta.screenshotBlob = refs.screenshotBlob;
-        const nextAudio = JSON.stringify(meta.audioBlob ?? null);
-        const nextShot = JSON.stringify(meta.screenshotBlob ?? null);
-        if (prevAudio !== nextAudio || prevShot !== nextShot) {
-          const clock = this.hlcClock;
-          this.writeSyncEntryRow(db, {
-            ...existing,
-            versionHlc: clock ? clock.tick() : existing.versionHlc,
-            originDeviceId: this.syncConfig?.deviceId ?? existing.originDeviceId,
-            updatedAtMs: this.nowSyncMs(),
-            meta,
-          });
-          if (clock) this.saveHlcState(db, clock);
-        }
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw error;
-    }
+    this.sync.updateManuscriptBlobRefs(id, refs);
   }
 
   getPendingSyncEntries(hubInstanceId: string, limit = 200): SyncEntryRow[] {
-    if (this.error) throw new Error(this.error);
-    const rows = this.openDatabase().prepare(`
-      SELECT e.collection, e.record_key, e.local_id, e.version_hlc, e.origin_device_id, e.deleted, e.deleted_at_ms, e.updated_at_ms, e.meta_json
-      FROM sync_entries e
-      LEFT JOIN sync_hub_acked a
-        ON a.hub_instance_id = ? AND a.collection = e.collection AND a.record_key = e.record_key
-      WHERE a.acked_hlc IS NULL OR a.acked_hlc < e.version_hlc
-      ORDER BY e.version_hlc ASC
-      LIMIT ?
-    `).all(hubInstanceId, Math.max(1, Math.min(500, Math.floor(limit))));
-    return rows.map(row => {
-      let meta: Record<string, unknown> = {};
-      try { meta = JSON.parse(String(row.meta_json || '{}')) as Record<string, unknown>; } catch { meta = {}; }
-      return {
-        collection: row.collection as SyncCollection,
-        recordKey: String(row.record_key),
-        localId: row.local_id === null ? null : String(row.local_id),
-        versionHlc: String(row.version_hlc),
-        originDeviceId: String(row.origin_device_id),
-        deleted: Number(row.deleted) === 1,
-        deletedAtMs: row.deleted_at_ms === null ? null : Number(row.deleted_at_ms),
-        updatedAtMs: Number(row.updated_at_ms),
-        meta,
-      };
-    });
+    return this.sync.getPendingSyncEntries(hubInstanceId, limit);
   }
 
   markHubAcked(hubInstanceId: string, acks: { collection: SyncCollection; recordKey: string; versionHlc: string }[]) {
-    if (this.error) throw new Error(this.error);
-    if (!acks.length) return;
-    const db = this.openDatabase();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const stmt = db.prepare(`
-        INSERT INTO sync_hub_acked (hub_instance_id, collection, record_key, acked_hlc)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(hub_instance_id, collection, record_key) DO UPDATE SET
-          acked_hlc = CASE WHEN excluded.acked_hlc > sync_hub_acked.acked_hlc THEN excluded.acked_hlc ELSE sync_hub_acked.acked_hlc END
-      `);
-      for (const item of acks) {
-        stmt.run(hubInstanceId, item.collection, item.recordKey, item.versionHlc);
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw error;
-    }
+    this.sync.markHubAcked(hubInstanceId, acks);
   }
 
   setHubCursor(hubInstanceId: string, seq: number, syncedAtMs: number) {
-    if (this.error) throw new Error(this.error);
-    this.openDatabase().prepare(`
-      INSERT INTO sync_hub_cursors (hub_instance_id, last_pulled_seq, last_sync_at_ms)
-      VALUES (?, ?, ?)
-      ON CONFLICT(hub_instance_id) DO UPDATE SET
-        last_pulled_seq = excluded.last_pulled_seq,
-        last_sync_at_ms = excluded.last_sync_at_ms
-    `).run(hubInstanceId, Math.max(0, Math.floor(seq)), syncedAtMs);
+    this.sync.setHubCursor(hubInstanceId, seq, syncedAtMs);
   }
 
   applyRemoteSyncTransaction(fn: (ctx: RemoteSyncTxContext) => void) {
     if (this.error) throw new Error(this.error);
-    if (!this.syncConfig || !this.hlcClock) {
+    if (!this.sync.syncConfig || !this.sync.hlcClock) {
       throw new Error('同步引擎尚未配置本地存储。');
     }
     const db = this.openDatabase();
-    const clock = this.hlcClock;
-    const nowMs = this.nowSyncMs();
+    const clock = this.sync.hlcClock;
+    const nowMs = this.sync.nowSyncMs();
     let libraryChanged = false;
 
     db.exec('BEGIN IMMEDIATE');
@@ -1087,8 +966,8 @@ export class LibraryStore {
         db,
         hlc: clock,
         nowMs,
-        getSyncEntry: (collection, recordKey) => this.readSyncEntryRow(db, collection, recordKey),
-        upsertSyncEntry: (entry) => this.writeSyncEntryRow(db, entry),
+        getSyncEntry: (collection, recordKey) => this.sync.readSyncEntryRow(db, collection, recordKey),
+        upsertSyncEntry: (entry) => this.sync.writeSyncEntryRow(db, entry),
         getPrunedManuscript: (manuscriptId) => {
           const row = db.prepare('SELECT manuscript_id, pruned_at_ms, pruned_version_hlc FROM sync_pruned WHERE manuscript_id = ?').get(manuscriptId);
           if (!row) return undefined;
@@ -1168,7 +1047,7 @@ export class LibraryStore {
           `).run(
             targetId,
             entry.term,
-            entry.hint,
+            entry.hint ?? '',
             JSON.stringify(entry.aliases || []),
             nextPosition,
             entry.group ?? null,
@@ -1198,7 +1077,7 @@ export class LibraryStore {
       };
 
       fn(ctx);
-      this.saveHlcState(db, clock);
+      this.sync.saveHlcState(db, clock);
       db.exec('COMMIT');
 
       if (libraryChanged) {
@@ -1214,31 +1093,15 @@ export class LibraryStore {
     }
   }
 
-  gcExpiredTombstones(maxAgeMs = 90 * 86_400 * 1000, nowMs = this.nowSyncMs()): number {
-    if (this.error) throw new Error(this.error);
-    const db = this.openDatabase();
-    const cutoff = nowMs - maxAgeMs;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const expired = db.prepare('SELECT collection, record_key FROM sync_entries WHERE deleted = 1 AND deleted_at_ms IS NOT NULL AND deleted_at_ms < ?').all(cutoff);
-      const delEntry = db.prepare('DELETE FROM sync_entries WHERE collection = ? AND record_key = ?');
-      const delAck = db.prepare('DELETE FROM sync_hub_acked WHERE collection = ? AND record_key = ?');
-      for (const row of expired) {
-        delEntry.run(row.collection, row.record_key);
-        delAck.run(row.collection, row.record_key);
-      }
-      db.exec('COMMIT');
-      return expired.length;
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw error;
-    }
+  gcExpiredTombstones(maxAgeMs = 90 * 86_400 * 1000, nowMs = this.sync.nowSyncMs()): number {
+    return this.sync.gcExpiredTombstones(maxAgeMs, nowMs);
   }
 
   close() {
     if (this.db) {
       try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
-      this.db.close(); this.db = undefined;
+      this.db.close();
+      this.db = undefined;
     }
   }
 }

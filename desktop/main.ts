@@ -444,7 +444,13 @@ async function invoke(action: string, value: any, sender?: Electron.WebContents)
       const choice = await dialog.showMessageBox(mainWindow, { type: 'warning', message: '删除这份文稿及其录音和截屏？此操作无法撤销。', buttons: ['取消', '删除文稿'], defaultId: 0, cancelId: 0 });
       if (choice.response === 1) controller.deleteManuscript(value); break;
     }
-    case 'termSave': if (value && typeof value.term === 'string' && typeof value.hint === 'string' && Array.isArray(value.aliases) && value.aliases.every((alias: unknown) => typeof alias === 'string')) controller.saveTerm(value); else throw new Error('词条格式无效。'); break;
+    case 'termSave':
+      if (value && typeof value.term === 'string' && (value.id === undefined || typeof value.id === 'string') && (value.group === undefined || typeof value.group === 'string')) {
+        controller.saveTerm({ id: value.id, term: value.term, group: value.group });
+      } else {
+        throw new Error('词条格式无效。');
+      }
+      break;
     case 'undoLearnedTerms': controller.undoLearnedTerms(); break;
     case 'termRemove': if (typeof value === 'string') controller.removeTerm(value); break;
     case 'polish': await controller.polishDraft(); break;
@@ -657,7 +663,7 @@ app.whenReady().then(async () => {
   if (!windows && !process.env.YANMO_DATA_DIR) {
     try { defaults = migrateSettings(await native.call('legacySettings')); } catch { /* Invalid legacy settings never overwrite the source. */ }
   }
-  const store = new LibraryStore(dataDirectory, defaults, process.env.YANMO_DATA_DIR ? undefined : join(app.getPath('appData'), 'Yanmo/library.json'));
+  const store = new LibraryStore(dataDirectory, defaults);
   const inference = new InferenceService({
     promptsDir: join(root, 'engine'),
     diagnosticsDir: join(dataDirectory, 'diagnostics'),
