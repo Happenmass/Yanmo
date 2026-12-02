@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { busy, characterCount as count, type Library, type MainWindowState } from '../../shared';
+import { type MainWindowState } from '../../ipc-contract';
+import { busy, characterCount as count, type Library } from '../../shared';
 import { api, dateLabel } from '../components/Brand';
 import { ManuscriptAttachments } from '../ManuscriptAttachments';
 

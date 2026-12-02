@@ -1,5 +1,4 @@
 import polishStyles from '../engine/polish-styles.json';
-import type { DesktopAPI } from './ipc-contract';
 
 export type Action = 'dictation' | 'voiceTranslation' | 'selectionTranslation';
 export type Language = 'en' | 'zh-Hans' | 'ja' | 'de';
@@ -270,15 +269,3 @@ export function migrateSettings(legacy: Record<string, unknown>): Settings {
   validateSettings(settings);
   return settings;
 }
-export type {
-  ActionArgs,
-  ActionMap,
-  ActionName,
-  ActionResponse,
-  DesktopAPI,
-  LibrarySnapshot,
-  MainWindowState,
-  OverlayWindowState,
-  TranslationWindowState,
-} from './ipc-contract';
-declare global { interface Window { yanmo: DesktopAPI } }

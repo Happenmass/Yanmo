@@ -17,6 +17,7 @@ import type {
   Shortcut,
   Stage,
   SyncStateSummary,
+  TermGroup,
   Translation,
 } from './shared';
 import type { AcpmPairedDeviceDTO } from './acpm-transport';
@@ -114,7 +115,7 @@ export interface ActionMap {
   select: { args: string; result: void };
   draft: { args: { id: string | null; text: string }; result: void };
   deleteManuscript: { args: string; result: void };
-  termSave: { args: { id?: string; term: string; group?: string }; result: void };
+  termSave: { args: { id?: string; term: string; group?: TermGroup }; result: void };
   undoLearnedTerms: { args: undefined; result: void };
   termRemove: { args: string; result: void };
   polish: { args: undefined; result: void };
@@ -134,10 +135,13 @@ export interface ActionMap {
   syncEnableLocal: { args: { deviceName?: string } | undefined; result: SyncStateSummary };
   syncCreateInvite: {
     args: { scopes?: ('inference' | 'yanmo.sync')[]; hubId?: string; advertiseAddrs?: string[] } | undefined;
-    result: unknown;
+    result: { qrPayload: unknown; qrUri: string; expiresAtMs: number };
   };
   syncRedeemInvite: { args: { qr: string; deviceName?: string }; result: SyncStateSummary };
-  syncCreateJoinWait: { args: { advertiseAddrs?: string[] } | undefined; result: unknown };
+  syncCreateJoinWait: {
+    args: { advertiseAddrs?: string[] } | undefined;
+    result: { qrPayload: unknown; qrUri: string; sessionId: string; expiresAtMs: number };
+  };
   syncCompleteJoinWait: { args: { sessionId: string; deviceName?: string }; result: SyncStateSummary };
   syncExportRecoveryCode: { args: undefined; result: { recoveryCode: string } };
   syncRestoreRecoveryCode: {
@@ -146,7 +150,7 @@ export interface ActionMap {
   };
   syncDiscoverHubs: { args: { timeoutMs?: number } | undefined; result: SyncDiscoverKnownHubsResult };
   syncNow: { args: { hubId?: string; uploadBlobs?: boolean } | undefined; result: SyncRunResult | Record<string, SyncRunResult> };
-  syncUploadBlobs: { args: { manuscriptId: string; hubId?: string }; result: unknown };
+  syncUploadBlobs: { args: { manuscriptId: string; hubId?: string }; result: { uploaded: string[]; skipped: string[] } };
   syncSetHubUrl: { args: { hubId: string; manualRemoteUrl?: string }; result: SyncStateSummary };
   syncDisable: { args: undefined; result: SyncStateSummary | undefined };
   syncListDevices: { args: { hubId?: string } | undefined; result: AcpmPairedDeviceDTO[] };
@@ -229,9 +233,14 @@ export interface DesktopAPI {
   dailyUsage(day: string): Promise<DailyUsage>;
   manuscriptAttachments(id: string): Promise<ManuscriptAttachments>;
   invoke<K extends ActionName>(action: K, ...args: ActionArgs<K>): Promise<ActionResponse<ActionMap[K]['result']>>;
-  invoke(action: string, args?: unknown): Promise<ActionResponse<unknown>>;
   subscribeMain(listener: (state: MainWindowState) => void): () => void;
   subscribeLibrary(listener: (snapshot: LibrarySnapshot) => void): () => void;
   subscribeOverlay(listener: (state: OverlayWindowState) => void): () => void;
   subscribeTranslation(listener: (state: TranslationWindowState) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    yanmo: DesktopAPI;
+  }
 }

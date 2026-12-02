@@ -6,7 +6,7 @@
 
 九键和 26 键全拼的候选排序可随本机选词记录调整。启用智能联想时，输入历史也参与后续联想。无痕和敏感输入框停止新增学习记录。
 
-个人词条保存在本机，按听写命中次数、最近命中和创建时间排序；存储与端到端同步兼容全部 6 个规范分组（`global`、`ai_tools`、`code_editor`、`messaging`、`email`、`document`）。ASR 选择至多 64 个词，AI 工具组与全局组采用 48／16 配额并相互补位，其他应用取全局组。ASR 提示需要声明 `asrHints` 能力的同签名 SDK。旧版 SDK 仍可处理纯音频。
+个人词条保存在本机，按听写命中次数、最近命中和创建时间排序；存储、端到端同步及运行时热词选取／纠词学习全面支持全部 6 个规范分组（`global`、`ai_tools`、`code_editor`、`messaging`、`email`、`document`）。ASR 按当前前台应用所属分组与 `global` 采取 48／16 配额及双向补位，至多选择 64 个词，未归类应用回退 `global`。ASR 提示需要声明 `asrHints` 能力的同签名 SDK。旧版 SDK 仍可处理纯音频。
 
 在「设置 → 隐私与存储」开启「读取输入框上下文」后，录音开始时读取光标前后各最多 300 字，辅助本地 ASR 和显式开启的文字整理。开关默认关闭。HTP 超出提示 token 预算时保留优先词条和靠近光标的文字。自然整理与桌面端共用 `engine/polish.txt` 与 `engine/polish-styles.json`，主仓库内 `./android/check-polish.sh`、`./android/check-sync.sh` 与 `./android/check-contracts.sh` 直接对照 `desktop/` 与 `contracts/` 验证请求、密码学及 6 组词库协议一致性。
 

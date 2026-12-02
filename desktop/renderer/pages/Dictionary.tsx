@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pencil, X } from 'lucide-react';
-import { busy, type Library, type MainWindowState, type Term, type TermGroup, TERM_GROUPS } from '../../shared';
+import { type MainWindowState } from '../../ipc-contract';
+import { busy, type Library, type Term, type TermGroup, TERM_GROUPS } from '../../shared';
 import { api } from '../components/Brand';
 
 const DICTIONARY_TABS = ['all', ...Object.keys(TERM_GROUPS) as TermGroup[]] as const;

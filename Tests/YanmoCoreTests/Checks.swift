@@ -22,9 +22,30 @@ struct Checks {
             let appCatData = try Data(contentsOf: contractsDir.appendingPathComponent("app-categories.json"))
             struct AppCategoryContract: Decodable {
                 struct TestCase: Decodable { let bundleId: String; let terminalTitle: String?; let expected: String }
+                let lexiconGroups: [String]
+                let macBundleGroups: [String: [String]]
+                let macTerminals: [String]
+                let terminalAiTitleRegex: String
                 let cases: [TestCase]
             }
             let appContract = try JSONDecoder().decode(AppCategoryContract.self, from: appCatData)
+            try require(appContract.lexiconGroups.count == 6, "contracts/app-categories.json must declare 6 lexicon groups")
+            try require(!appContract.macBundleGroups.isEmpty && !appContract.macTerminals.isEmpty, "contracts/app-categories.json must declare macBundleGroups and macTerminals")
+            for (group, bundleIds) in appContract.macBundleGroups {
+                try require(!bundleIds.isEmpty, "contracts/app-categories.json group \(group) must not be empty")
+                for bundleId in bundleIds {
+                    try require(ApplicationCategory.detect(bundleID: bundleId) == group, "Contract macBundleGroups mismatch for \(bundleId)")
+                }
+            }
+            for terminalId in appContract.macTerminals {
+                try require(ApplicationCategory.detect(bundleID: terminalId) == "general", "Plain terminal \(terminalId) should resolve to general")
+                try require(ApplicationCategory.detect(bundleID: terminalId, terminalTitle: "project — ✳ Claude Code — 80×24") == "ai_tools", "Terminal AI title should resolve to ai_tools for \(terminalId)")
+            }
+            let titleRegex = try NSRegularExpression(pattern: appContract.terminalAiTitleRegex)
+            let sampleAi = "project — ✳ Claude Code — 80×24"
+            let sampleDoc = "project — Claude Code.md"
+            try require(titleRegex.firstMatch(in: sampleAi, range: NSRange(location: 0, length: sampleAi.utf16.count)) != nil, "terminalAiTitleRegex must match AI CLI title")
+            try require(titleRegex.firstMatch(in: sampleDoc, range: NSRange(location: 0, length: sampleDoc.utf16.count)) == nil, "terminalAiTitleRegex must not match markdown filenames")
             try require(!appContract.cases.isEmpty, "contracts/app-categories.json must contain test cases")
             for item in appContract.cases {
                 try require(ApplicationCategory.detect(bundleID: item.bundleId, terminalTitle: item.terminalTitle) == item.expected, "Contract app category for \(item.bundleId)")
@@ -32,10 +53,13 @@ struct Checks {
 
             let vadData = try Data(contentsOf: contractsDir.appendingPathComponent("vad-params.json"))
             struct VadContract: Decodable {
+                let sampleRate: Int; let frameDurationMs: Int
                 let minSpeechMs: Int; let postPadMs: Int; let shortUtteranceMs: Int; let longUtteranceMs: Int
                 let pauseShortMs: Int; let pauseMediumMs: Int; let pauseLongMs: Int; let maxSegmentMs: Int
             }
             let vadContract = try JSONDecoder().decode(VadContract.self, from: vadData)
+            try require(vadContract.sampleRate == 16_000 && vadContract.frameDurationMs == 20, "contracts/vad-params.json must match 16kHz/20ms sampling")
+            try require(AdaptiveVad(sampleRate: vadContract.sampleRate).sampleRate == vadContract.sampleRate, "AdaptiveVad must preserve contracted sampleRate")
             try require(vadContract.minSpeechMs == AdaptiveVad.minSpeechMs
                 && vadContract.postPadMs == AdaptiveVad.postPadMs
                 && vadContract.shortUtteranceMs == AdaptiveVad.shortUtteranceMs

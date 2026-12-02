@@ -1,12 +1,12 @@
 import { version as appVersion } from '../../../package.json';
 import { useEffect, useState } from 'react';
+import { type MainWindowState } from '../../ipc-contract';
 import {
   ACTIONS,
   type Action,
   busy,
   CAPABILITIES,
   type Capability,
-  type MainWindowState,
   MODIFIER_NAMES,
   type Settings,
   shortcutID,

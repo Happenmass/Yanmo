@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Cloud, Copy } from 'lucide-react';
-import { characterCount as count, type TranslationWindowState } from '../../shared';
+import { type TranslationWindowState } from '../../ipc-contract';
+import { characterCount as count } from '../../shared';
 import { api, BrandMark, InkDrop, LanguageSelect } from '../components/Brand';
 import { renderMarkdown } from '../markdown';
 

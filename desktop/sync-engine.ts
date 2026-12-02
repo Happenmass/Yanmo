@@ -235,6 +235,10 @@ export interface MergedLexiconOutcome {
   fromRemoteExact: boolean;
 }
 
+function validNonNegSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function mergeLexiconState(
   local: { entry?: Term; sync: SyncEntryRow } | null,
   remote: {
@@ -293,8 +297,8 @@ export function mergeLexiconState(
       aliases: remoteAliases,
       ...(isTermGroup(remote.payload.group) ? { group: remote.payload.group } : {}),
       ...(matchCount > 0 ? { matchCount } : {}),
-      ...(typeof remote.payload.last_matched_at_ms === 'number' ? { lastMatchedAt: remote.payload.last_matched_at_ms } : {}),
-      ...(typeof remote.payload.created_at_ms === 'number' ? { createdAt: remote.payload.created_at_ms } : {}),
+      ...(validNonNegSafeInt(remote.payload.last_matched_at_ms) ? { lastMatchedAt: remote.payload.last_matched_at_ms } : {}),
+      ...(validNonNegSafeInt(remote.payload.created_at_ms) ? { createdAt: remote.payload.created_at_ms } : {}),
     };
     return {
       changed: true,
@@ -343,6 +347,22 @@ export function mergeLexiconState(
     }
     if (local.sync.deleted && !remote.deleted) {
       if (compareHlc(remoteIntentHlc, local.sync.versionHlc) <= 0) {
+        if (cmp > 0) {
+          const nextVersionHlc = tickFn();
+          return {
+            changed: false,
+            deleted: true,
+            entry: local.entry,
+            fromRemoteExact: false,
+            syncEntry: {
+              ...local.sync,
+              versionHlc: nextVersionHlc,
+              originDeviceId: localDeviceId,
+              updatedAtMs: Math.max(local.sync.updatedAtMs, remote.updatedAtMs),
+              deletedAtMs: local.sync.deletedAtMs ?? local.sync.updatedAtMs,
+            },
+          };
+        }
         return {
           changed: false,
           deleted: true,
@@ -353,6 +373,21 @@ export function mergeLexiconState(
       }
     } else if (!local.sync.deleted && remote.deleted) {
       if (compareHlc(remote.versionHlc, localIntentHlc) <= 0) {
+        if (cmp > 0) {
+          const nextVersionHlc = tickFn();
+          return {
+            changed: false,
+            deleted: false,
+            entry: local.entry,
+            fromRemoteExact: false,
+            syncEntry: {
+              ...local.sync,
+              versionHlc: nextVersionHlc,
+              originDeviceId: localDeviceId,
+              updatedAtMs: Math.max(local.sync.updatedAtMs, remote.updatedAtMs),
+            },
+          };
+        }
         return {
           changed: false,
           deleted: false,
@@ -390,8 +425,8 @@ export function mergeLexiconState(
       aliases: remoteAliases,
       ...(isTermGroup(remote.payload.group) ? { group: remote.payload.group } : {}),
       ...(matchCount > 0 ? { matchCount } : {}),
-      ...(typeof remote.payload.last_matched_at_ms === 'number' ? { lastMatchedAt: remote.payload.last_matched_at_ms } : {}),
-      ...(typeof remote.payload.created_at_ms === 'number' ? { createdAt: remote.payload.created_at_ms } : {}),
+      ...(validNonNegSafeInt(remote.payload.last_matched_at_ms) ? { lastMatchedAt: remote.payload.last_matched_at_ms } : {}),
+      ...(validNonNegSafeInt(remote.payload.created_at_ms) ? { createdAt: remote.payload.created_at_ms } : {}),
     };
     const nextVersionHlc = cmp >= 0 ? remote.versionHlc : tickFn();
     return {
@@ -463,11 +498,11 @@ export function mergeLexiconState(
   );
 
   const localLast = localEntry.lastMatchedAt ?? null;
-  const remoteLast = typeof remote.payload.last_matched_at_ms === 'number' ? remote.payload.last_matched_at_ms : null;
+  const remoteLast = validNonNegSafeInt(remote.payload.last_matched_at_ms) ? remote.payload.last_matched_at_ms : null;
   const mergedLast = localLast === null ? remoteLast : remoteLast === null ? localLast : Math.max(localLast, remoteLast);
 
   const localCreated = localEntry.createdAt ?? null;
-  const remoteCreated = typeof remote.payload.created_at_ms === 'number' ? remote.payload.created_at_ms : null;
+  const remoteCreated = validNonNegSafeInt(remote.payload.created_at_ms) ? remote.payload.created_at_ms : null;
   const mergedCreated = localCreated === null ? remoteCreated : remoteCreated === null ? localCreated : Math.min(localCreated, remoteCreated);
 
   const localUnknown = (local.sync.meta.unknownFields as Record<string, unknown> | undefined) ?? {};
@@ -623,12 +658,13 @@ export function mergeManuscriptState(
         }))
     : [];
   const rawEndedAt = remote.payload.recording_ended_at_ms;
+  const rawSeconds = Number(remote.payload.seconds ?? 0);
   const manuscript: Manuscript = {
     id: remote.payload.id || remote.recordKey,
     date: Number(remote.payload.date),
     original: String(remote.payload.original ?? ''),
     text: String(remote.payload.text ?? ''),
-    seconds: Math.max(0, Number(remote.payload.seconds ?? 0)),
+    seconds: Number.isFinite(rawSeconds) && rawSeconds >= 0 ? rawSeconds : 0,
     application: String(remote.payload.application ?? ''),
     polished: Boolean(remote.payload.polished),
     asrResults,
@@ -908,9 +944,8 @@ export class SyncEngine {
 
             if (change.collection === 'lexicon') {
               const existingSync = ctx.getSyncEntry('lexicon', change.record_key);
-              const existingTerm = existingSync?.localId
-                ? lexiconById.get(existingSync.localId)
-                : lexiconByRk.get(change.record_key);
+              const existingTerm = (existingSync?.localId ? lexiconById.get(existingSync.localId) : undefined)
+                ?? lexiconByRk.get(change.record_key);
               const localState = existingSync && (existingSync.deleted || existingTerm)
                 ? { entry: existingTerm, sync: existingSync }
                 : null;
@@ -945,7 +980,7 @@ export class SyncEngine {
                   lexiconByRk.set(change.record_key, outcome.entry);
                 }
               }
-              if (outcome.changed || !existingSync || outcome.fromRemoteExact) {
+              if (outcome.changed || !existingSync || outcome.fromRemoteExact || outcome.syncEntry.versionHlc !== existingSync.versionHlc) {
                 ctx.upsertSyncEntry(outcome.syncEntry);
               }
               if (outcome.fromRemoteExact || compareHlc(outcome.syncEntry.versionHlc, change.version_hlc) <= 0) {
@@ -967,11 +1002,11 @@ export class SyncEngine {
                 prunedInfo,
               );
               if (outcome.applied && outcome.syncEntry) {
-                appliedLocal += 1;
-                if (outcome.clearPruned) ctx.clearPrunedManuscript(change.record_key);
                 if (outcome.manuscript) {
                   ctx.upsertRemoteManuscript(outcome.manuscript, outcome.deleted);
                 }
+                if (outcome.clearPruned) ctx.clearPrunedManuscript(change.record_key);
+                appliedLocal += 1;
                 ctx.upsertSyncEntry(outcome.syncEntry);
                 ctx.markHubAcked(hubId, 'manuscript', change.record_key, outcome.syncEntry.versionHlc);
               } else if (!existingSync && prunedInfo) {

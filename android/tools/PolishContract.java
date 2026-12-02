@@ -91,7 +91,11 @@ public final class PolishContract {
         check(CorrectionWindow.replacement("跟沈燕开会", "跟沈燕") == null, "deletion was learned");
 
         // Per-app auto-routing with single unified polish-styles.json contract across all models
-        check(Lexicon.GLOBAL.equals(Lexicon.applicationGroup("com.tencent.mm")), "Lexicon group changed for WeChat");
+        check(Lexicon.MESSAGING.equals(Lexicon.applicationGroup("com.tencent.mm")), "Lexicon group mismatch for WeChat");
+        check(Lexicon.DOCUMENT.equals(Lexicon.applicationGroup("md.obsidian")), "Lexicon group mismatch for Obsidian");
+        check(Lexicon.EMAIL.equals(Lexicon.applicationGroup("com.google.android.gm")), "Lexicon group mismatch for Gmail");
+        check(Lexicon.AI_TOOLS.equals(Lexicon.applicationGroup("com.openai.chatgpt")), "Lexicon group mismatch for ChatGPT");
+        check(Lexicon.GLOBAL.equals(Lexicon.applicationGroup("com.unknown.app")), "Lexicon group mismatch for unknown app");
         check("messaging".equals(Polish.applicationCategory("com.tencent.mm")), "WeChat category mismatch");
         check("document".equals(Polish.applicationCategory("md.obsidian")), "Obsidian category mismatch");
         check("email".equals(Polish.applicationCategory("com.google.android.gm")), "Gmail category mismatch");

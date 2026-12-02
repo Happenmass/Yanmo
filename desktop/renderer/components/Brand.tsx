@@ -4,9 +4,11 @@ import {
   type ActionMap,
   type ActionName,
   type ActionResponse,
+  type MainWindowState,
+} from '../../ipc-contract';
+import {
   type Language,
   LANGUAGES,
-  type MainWindowState,
   manuscriptDate,
   type Shortcut,
   shortcutID,

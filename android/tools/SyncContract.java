@@ -283,6 +283,18 @@ public final class SyncContract {
         );
         assertTrue(!staleMatch.changed && staleMatch.deleted,
                 "older intent_hlc match update must not resurrect deleted lexicon term");
+        assertTrue(SyncHlc.compareHlc(staleMatch.syncEntry.versionHlc, "001764000025000-0000-win-1") > 0,
+                "tombstone must advance version_hlc past stale-intent remote match bump to prevent split-brain");
+
+        // Orphan active sync row with missing localEntry must not throw NPE when merging remote update
+        SyncMerge.LexiconOutcome orphanMerge = SyncMerge.mergeLexiconState(
+                null, lexMerged.syncEntry, rk,
+                new JSONObject().put("schema_version", 1).put("term", "Antigravity").put("hint", "orphan-recovered"),
+                "001764000026000-0000-mac-1", "mac-1", false, 1764000026000L,
+                androidDev.deviceId, clock::tick
+        );
+        assertTrue(orphanMerge.changed && !orphanMerge.deleted && orphanMerge.entry != null,
+                "orphan active sync row must recover cleanly without NPE");
 
         SyncMerge.LexiconOutcome revivedTerm = SyncMerge.mergeLexiconState(
                 null, delFromActive.syncEntry, rk,

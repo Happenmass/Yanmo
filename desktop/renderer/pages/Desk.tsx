@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { ACTIONS, type Action, busy, characterCount as count, type Library, localDayKey, type MainWindowState, manuscriptDate } from '../../shared';
+import { type MainWindowState } from '../../ipc-contract';
+import { ACTIONS, type Action, busy, characterCount as count, type Library, localDayKey, manuscriptDate } from '../../shared';
 import { api, dateLabel, keycap } from '../components/Brand';
 import { DailyDetails } from '../DailyDetails';
 

@@ -1031,6 +1031,7 @@ export class LibraryStore {
             targetId = randomUUID();
             existingRow = undefined;
           }
+          validateTerm({ ...entry, id: targetId });
           const nextPosition = existingRow
             ? Number(existingRow.position)
             : Number(db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM lexicon').get()!.pos);

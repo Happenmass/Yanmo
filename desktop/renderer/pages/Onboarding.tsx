@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { Action, busy, LANGUAGES, type MainWindowState, Page, shortcutLabel, shortcutNeedsEventTap, shortcutID } from '../../shared';
+import { type MainWindowState } from '../../ipc-contract';
+import { Action, busy, LANGUAGES, Page, shortcutLabel, shortcutNeedsEventTap, shortcutID } from '../../shared';
 import { api, asrModelChoices, BrandMark, BrushCheck, BrushMeter, capabilityLabel, Dot, keycap } from '../components/Brand';
 
 const guideSteps: { action?: Action; name: string; title: string; caption: string; lines: (keys: string, target: string) => string[] }[] = [

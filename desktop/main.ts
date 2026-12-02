@@ -122,7 +122,7 @@ async function captureRecordingScreenshot(): Promise<Buffer | undefined> {
     const thumbnail = source.thumbnail;
     try {
       const result = await Promise.race([
-        controller.native.call<{ avif?: string }>('screenshot.encode', { png: thumbnail.toPNG().toString('base64') }),
+        controller.native.call('screenshot.encode', { png: thumbnail.toPNG().toString('base64') }),
         wait(3000, undefined, { signal: timeout.signal }),
       ]);
       if (result?.avif) return Buffer.from(result.avif, 'base64');
@@ -455,7 +455,7 @@ ipcMain.handle('yanmo:manuscriptAttachments', async (event, id: unknown) => {
     if (screenshot.toString('ascii', 4, 12) === 'ftypavif') {
       try {
         // Decode old AVIFs with ImageIO and send a PNG to the renderer, leaving the stored bytes intact.
-        const { png } = await controller.native.call<{ png?: string }>('screenshot.preview', { avif: screenshot.toString('base64') });
+        const { png } = await controller.native.call('screenshot.preview', { avif: screenshot.toString('base64') });
         if (png) attachments.screenshot = Buffer.from(png, 'base64');
       } catch { /* A native preview failure leaves the original attachment available. */ }
     }
@@ -471,7 +471,7 @@ ipcMain.handle('yanmo:dailyUsage', async (event, day: unknown) => {
   if (missing.length) {
     const keys = missing.slice(0, 64);
     try {
-      const icons = await controller.native.call<Record<string, string>>('appIcons', { appKeys: keys });
+      const icons = await controller.native.call('appIcons', { appKeys: keys });
       for (const key of keys) appIcons.set(key, Object.hasOwn(icons, key) ? 'data:image/png;base64,' + icons[key] : undefined);
     } catch { /* The report remains available with generic app icons. */ }
   }
@@ -508,15 +508,15 @@ app.whenReady().then(async () => {
     usage: store.error ? undefined : store,
     archiveAudio: async (audio, taskId) => {
       if (typeof audio === 'string') {
-        const res = await native.call<{ audioBase64?: string }>('audio.archive', { path: audio });
+        const res = await native.call('audio.archive', { path: audio });
         return res.audioBase64 ? Buffer.from(res.audioBase64, 'base64') : undefined;
       }
       if (!audio) {
-        const res = await native.call<{ audioBase64?: string }>('audio.archive', { taskId });
+        const res = await native.call('audio.archive', { taskId });
         return res.audioBase64 ? Buffer.from(res.audioBase64, 'base64') : undefined;
       }
-      const res = await native.call<{ audioBase64?: string }>('audio.archive', { taskId }).catch(async () =>
-        native.call<{ audioBase64?: string }>('audio.archive', { audioBase64: audio.toString('base64') }),
+      const res = await native.call('audio.archive', { taskId }).catch(async () =>
+        native.call('audio.archive', { audioBase64: audio.toString('base64') }),
       );
       return res.audioBase64 ? Buffer.from(res.audioBase64, 'base64') : undefined;
     },

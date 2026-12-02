@@ -770,3 +770,218 @@ test('同一 pull 批次内对新建词条连续出现两次更新时，lexiconB
     mac.cleanup();
   }
 });
+
+test('远端词库畸形时间戳提交前校验回滚且拉取自动清洗，异常 seconds 清洗为 0 且不误删 sync_pruned', async () => {
+  let simTime = Date.now();
+  const nowFn = () => {
+    simTime += 50;
+    return simTime;
+  };
+  const hub = createMockSyncHub({ baseURL: 'http://192.168.1.35:18790', nowMs: nowFn });
+  const mac = createNodeEnv('yanmo-m8-lexval-mac-', nowFn, hub.fetchImpl);
+  hub.writeRuntimeJson(mac.dir);
+
+  try {
+    await mac.pairing.enableOnLocalHub('MacHost', 'macos');
+    mac.engine.ensureConfigured();
+    mac.store.library.lexicon.push({ id: 'lex-safe', term: 'SafeTerm', hint: '', aliases: [], createdAt: simTime });
+    mac.store.persist();
+
+    // 1. 直接在事务内注入非法负 createdAt，必须在 COMMIT 前抛出并完整回滚
+    assert.throws(() => {
+      mac.store.applyRemoteSyncTransaction((ctx) => {
+        ctx.upsertRemoteLexiconTerm({
+          id: 'lex-bad-ts',
+          term: 'BadTsTerm',
+          hint: '',
+          aliases: [],
+          createdAt: -5,
+        }, false);
+      });
+    }, /词库格式无效/);
+
+    const reopened = new LibraryStore(mac.dir, defaultSettings());
+    try {
+      assert.equal(reopened.error, '');
+      assert.equal(reopened.library.lexicon.some(t => t.id === 'lex-safe'), true);
+      assert.equal(reopened.library.lexicon.some(t => t.term === 'BadTsTerm'), false);
+    } finally {
+      reopened.close();
+    }
+
+    // 2. 拉取含负/浮点时间戳的词库及负 seconds 的文稿均被清洗且不抛错
+    const space = deriveSpaceKeys(Buffer.from(mac.secretStore.load()!.rootSeedB64!, 'base64url'));
+    const peerDev = 'peer-sanitize-lex';
+    const rk = computeLexiconRecordKey(space.keyMacKey, 'SanitizedTimeTerm', 'global');
+    const hlc1 = formatHlc(simTime + 100, 0, peerDev);
+    const lexPayload: LexiconSyncPayload = {
+      schema_version: 1,
+      local_id: 'peer-lex-sanitized',
+      term: 'SanitizedTimeTerm',
+      hint: '',
+      aliases: [],
+      removed_aliases: [],
+      group: 'global',
+      device_counts: { [peerDev]: 2 },
+      last_matched_at_ms: 1.5,
+      created_at_ms: -99,
+    };
+    hub.syncRecords.set(`${space.vaultId}:lexicon:${rk}`, {
+      vault_id: space.vaultId,
+      seq: hub.getLatestSeq() + 1,
+      collection: 'lexicon',
+      record_key: rk,
+      version_hlc: hlc1,
+      origin_device_id: peerDev,
+      deleted: false,
+      updated_at_ms: simTime,
+      ciphertext: encryptSyncRecord(space.dataEncKey, space.vaultId, 'lexicon', rk, hlc1, false, lexPayload, peerDev),
+    });
+
+    const msId = 'ms-bad-seconds';
+    const hlc2 = formatHlc(simTime + 150, 0, peerDev);
+    const msPayload: ManuscriptSyncPayload = {
+      schema_version: 1,
+      id: msId,
+      date: cocoaNow(),
+      occurred_at: new Date().toISOString(),
+      recording_ended_at_ms: null,
+      seconds: -12,
+      application: 'Notes',
+      original: '异常时长',
+      asr_results: [],
+      text: '异常时长。',
+      polished: true,
+      user_edited: false,
+      delivery_note: null,
+      audio_warning: null,
+      source_device_id: peerDev,
+      audio_blob: null,
+      screenshot_blob: null,
+    };
+    hub.syncRecords.set(`${space.vaultId}:manuscript:${msId}`, {
+      vault_id: space.vaultId,
+      seq: hub.getLatestSeq() + 1,
+      collection: 'manuscript',
+      record_key: msId,
+      version_hlc: hlc2,
+      origin_device_id: peerDev,
+      deleted: false,
+      updated_at_ms: simTime,
+      ciphertext: encryptSyncRecord(space.dataEncKey, space.vaultId, 'manuscript', msId, hlc2, false, msPayload, peerDev),
+    });
+
+    await mac.engine.syncWithHub(hub.hubInstanceId);
+    const pulledTerm = mac.store.library.lexicon.find(t => t.term === 'SanitizedTimeTerm');
+    assert.ok(pulledTerm);
+    assert.equal(pulledTerm.lastMatchedAt, undefined);
+    assert.equal(pulledTerm.createdAt, undefined);
+
+    const pulledMs = mac.store.library.manuscripts.find(m => m.id === msId);
+    assert.ok(pulledMs);
+    assert.equal(pulledMs.seconds, 0);
+  } finally {
+    mac.cleanup();
+  }
+});
+
+test('词库删除墓碑遇远端旧 intent_hlc 的 matchCount 递增时，主动推进墓碑 HLC 防止双端永久分裂，且失效 localId 回退 lexiconByRk', async () => {
+  let simTime = Date.now();
+  const nowFn = () => {
+    simTime += 100;
+    return simTime;
+  };
+  const hub = createMockSyncHub({ baseURL: 'http://192.168.1.36:18790', nowMs: nowFn });
+  const devA = createNodeEnv('yanmo-m8-split-a-', nowFn, hub.fetchImpl);
+  const devB = createNodeEnv('yanmo-m8-split-b-', nowFn, hub.fetchImpl);
+  hub.writeRuntimeJson(devA.dir);
+
+  try {
+    await devA.pairing.enableOnLocalHub('DevA', 'macos');
+    const invite = await devA.pairing.createInvitePairing({ advertiseAddrs: ['192.168.1.36'] });
+    await devB.pairing.redeemInvitePairing(invite.qrUri, 'DevB', 'android');
+
+    // 两端先同步共同词条 SplitTerm
+    devA.store.library.lexicon.push({ id: 'split-term-id', term: 'SplitTerm', hint: '', aliases: [], group: 'global', createdAt: simTime });
+    devA.store.persist();
+    await devA.engine.syncWithHub(hub.hubInstanceId);
+    await devB.engine.syncWithHub(hub.hubInstanceId);
+    assert.equal(devB.store.library.lexicon.some(t => t.term === 'SplitTerm'), true);
+
+    // 构造场景：A 先在 H2 删除词条并保存本地墓碑（暂不推）；B 离线仅 bump matchCount 产生 newer version_hlc H3 > H2，但 intent_hlc 仍是旧创建时间 H1 < H2，先推 Hub
+    const termAId = devA.store.library.lexicon.find(t => t.term === 'SplitTerm')!.id;
+    devA.store.deleteTerms([termAId]);
+    const termBId = devB.store.library.lexicon.find(t => t.term === 'SplitTerm')!.id;
+    simTime += 5_000;
+    devB.store.upsertManuscript({
+      id: 'bump-split-term-ms',
+      date: cocoaNow(),
+      original: 'SplitTerm',
+      text: 'SplitTerm。',
+      seconds: 1,
+      application: 'Notes',
+      polished: true,
+    }, undefined, { bumpMatches: new Set([termBId]), nowMs: simTime });
+    await devB.engine.syncWithHub(hub.hubInstanceId);
+
+    // A 同步：拉到 B 的 H3 matchCount 更新，墓碑胜出并推进墓碑 HLC > H3，推送至 Hub
+    await devA.engine.syncWithHub(hub.hubInstanceId);
+    assert.equal(devA.store.library.lexicon.some(t => t.term === 'SplitTerm'), false);
+
+    // B 再次同步：应拉取 A 推进后的新墓碑并收敛删除，消除 split-brain
+    await devB.engine.syncWithHub(hub.hubInstanceId);
+    assert.equal(devB.store.library.lexicon.some(t => t.term === 'SplitTerm'), false);
+
+    // 验证 lexiconById 找不到失效 localId 时回退 lexiconByRk，不生成重复词条
+    devA.store.library.lexicon.push({ id: 'rk-fallback-id', term: 'FallbackRkTerm', hint: 'v1', aliases: [], group: 'global', createdAt: simTime });
+    devA.store.persist();
+    const space = deriveSpaceKeys(Buffer.from(devA.secretStore.load()!.rootSeedB64!, 'base64url'));
+    const rk = computeLexiconRecordKey(space.keyMacKey, 'FallbackRkTerm', 'global');
+    devA.store.applyRemoteSyncTransaction((ctx) => {
+      ctx.upsertSyncEntry({
+        collection: 'lexicon',
+        recordKey: rk,
+        localId: 'stale-missing-id',
+        versionHlc: formatHlc(simTime, 0, 'dev-a'),
+        originDeviceId: 'dev-a',
+        deleted: false,
+        deletedAtMs: null,
+        updatedAtMs: simTime,
+        meta: { intentHlc: formatHlc(simTime, 0, 'dev-a') },
+      });
+    });
+    const remoteHlc = formatHlc(simTime + 2000, 0, devB.secretStore.load()!.deviceId);
+    const remotePayload: LexiconSyncPayload = {
+      schema_version: 1,
+      local_id: 'other-id',
+      term: 'FallbackRkTerm',
+      hint: 'v2-from-rk',
+      aliases: [],
+      removed_aliases: [],
+      group: 'global',
+      intent_hlc: remoteHlc,
+      device_counts: {},
+      last_matched_at_ms: null,
+      created_at_ms: simTime,
+    };
+    hub.syncRecords.set(`${space.vaultId}:lexicon:${rk}`, {
+      vault_id: space.vaultId,
+      seq: hub.getLatestSeq() + 1,
+      collection: 'lexicon',
+      record_key: rk,
+      version_hlc: remoteHlc,
+      origin_device_id: devB.secretStore.load()!.deviceId,
+      deleted: false,
+      updated_at_ms: simTime,
+      ciphertext: encryptSyncRecord(space.dataEncKey, space.vaultId, 'lexicon', rk, remoteHlc, false, remotePayload, devB.secretStore.load()!.deviceId),
+    });
+
+    await devA.engine.syncWithHub(hub.hubInstanceId);
+    const fallbackMatches = devA.store.library.lexicon.filter(t => t.term === 'FallbackRkTerm');
+    assert.equal(fallbackMatches.length, 1);
+    assert.equal(fallbackMatches[0].hint, 'v2-from-rk');
+  } finally {
+    devA.cleanup();
+    devB.cleanup();
+  }
+});

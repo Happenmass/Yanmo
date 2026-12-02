@@ -64,8 +64,12 @@ public final class AndroidContractsCheck {
                 String pkg = pkgs.getString(i);
                 require(group.equals(Polish.applicationCategory(pkg)),
                         "Polish.applicationCategory mismatch for " + pkg + " (expected " + group + ")");
+                require(group.equals(Lexicon.applicationGroup(pkg)),
+                        "Lexicon.applicationGroup mismatch for " + pkg + " (expected " + group + ")");
             }
         }
+        require(Lexicon.GLOBAL.equals(Lexicon.applicationGroup("com.unknown.app")),
+                "Lexicon.applicationGroup must fall back to global for unknown packages");
 
         JSONArray cases = contract.getJSONArray("androidCases");
         require(cases.length() >= 4, "androidCases missing");
@@ -173,6 +177,14 @@ public final class AndroidContractsCheck {
         if (globalKey.equals(messagingKey)) {
             throw new AssertionError("expected per-group lexicon dedupKey to distinguish global and messaging");
         }
+        java.util.List<Lexicon.Entry> entries = Arrays.asList(
+                new Lexicon.Entry("1", "全局词", Lexicon.GLOBAL, 1, 0, 0),
+                new Lexicon.Entry("2", "微信群词", Lexicon.MESSAGING, 1, 0, 0),
+                new Lexicon.Entry("3", "文档专用词", Lexicon.DOCUMENT, 5, 0, 0)
+        );
+        java.util.List<String> words = Lexicon.hotwords(entries, Lexicon.MESSAGING);
+        require(words.contains("微信群词") && words.contains("全局词") && !words.contains("文档专用词"),
+                "Lexicon.hotwords failed 6-group runtime scoping for messaging: " + words);
     }
 
     public static void main(String[] args) throws Exception {

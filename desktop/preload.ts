@@ -24,7 +24,7 @@ const api: DesktopAPI = {
   translationState: () => ipcRenderer.invoke('yanmo:translationState'),
   dailyUsage: day => ipcRenderer.invoke('yanmo:dailyUsage', day),
   manuscriptAttachments: id => ipcRenderer.invoke('yanmo:manuscriptAttachments', id),
-  invoke: (action: ActionName | string, args?: unknown) => ipcRenderer.invoke('yanmo:action', action, args),
+  invoke: ((action: ActionName, args?: unknown) => ipcRenderer.invoke('yanmo:action', action, args)) as DesktopAPI['invoke'],
   subscribeMain(listener) {
     const handler = (_event: Electron.IpcRendererEvent, value: MainWindowState) => listener(value);
     ipcRenderer.on('yanmo:mainState', handler);

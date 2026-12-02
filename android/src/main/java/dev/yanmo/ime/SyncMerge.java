@@ -289,10 +289,16 @@ final class SyncMerge {
                 SyncCrypto.normalizeTermKey(remoteTermStr),
                 remoteRemoved
         );
-        Long remoteLastMatched = remotePayload.opt("last_matched_at_ms") instanceof Number
-                ? ((Number) remotePayload.opt("last_matched_at_ms")).longValue() : null;
-        Long remoteCreatedAt = remotePayload.opt("created_at_ms") instanceof Number
-                ? ((Number) remotePayload.opt("created_at_ms")).longValue() : null;
+        Long remoteLastMatched = null;
+        if (remotePayload.opt("last_matched_at_ms") instanceof Number) {
+            long val = ((Number) remotePayload.opt("last_matched_at_ms")).longValue();
+            if (val >= 0L) remoteLastMatched = val;
+        }
+        Long remoteCreatedAt = null;
+        if (remotePayload.opt("created_at_ms") instanceof Number) {
+            long val = ((Number) remotePayload.opt("created_at_ms")).longValue();
+            if (val >= 0L) remoteCreatedAt = val;
+        }
         Integer remotePosHint = remotePayload.opt("position_hint") instanceof Number
                 ? ((Number) remotePayload.opt("position_hint")).intValue() : null;
 
@@ -345,10 +351,27 @@ final class SyncMerge {
             }
             if (localSync.deleted) {
                 if (SyncHlc.compareHlc(remoteIntentHlc, localSync.versionHlc) <= 0) {
+                    if (cmp > 0) {
+                        String nextVersionHlc = tickFn.tick();
+                        return new LexiconOutcome(false, true, localEntry, new SyncModels.SyncEntryRow(
+                                SyncModels.COLLECTION_LEXICON, localSync.recordKey, localSync.localId,
+                                nextVersionHlc, localDeviceId, true,
+                                localSync.deletedAtMs != null ? localSync.deletedAtMs : localSync.updatedAtMs,
+                                Math.max(localSync.updatedAtMs, remoteUpdatedAtMs), localSync.meta
+                        ), false);
+                    }
                     return new LexiconOutcome(false, true, localEntry, localSync, false);
                 }
             } else {
                 if (SyncHlc.compareHlc(remoteVersionHlc, localIntentHlc) <= 0) {
+                    if (cmp > 0) {
+                        String nextVersionHlc = tickFn.tick();
+                        return new LexiconOutcome(false, false, localEntry, new SyncModels.SyncEntryRow(
+                                SyncModels.COLLECTION_LEXICON, localSync.recordKey, localSync.localId,
+                                nextVersionHlc, localDeviceId, false,
+                                null, Math.max(localSync.updatedAtMs, remoteUpdatedAtMs), localSync.meta
+                        ), false);
+                    }
                     return new LexiconOutcome(false, false, localEntry, localSync, false);
                 }
             }
@@ -384,6 +407,11 @@ final class SyncMerge {
                     SyncModels.COLLECTION_LEXICON, recordKey, localId, nextVersionHlc,
                     cmp >= 0 ? remoteOriginDeviceId : localDeviceId, false, null, remoteUpdatedAtMs, meta
             ), cmp >= 0);
+        }
+
+        if (localEntry == null) {
+            return mergeLexiconState(null, null, recordKey, remotePayload, remoteVersionHlc,
+                    remoteOriginDeviceId, false, remoteUpdatedAtMs, localDeviceId, tickFn);
         }
 
         // Both sides active: CRDT device_counts + alias union/tombstones + intent-HLC LWW scalars

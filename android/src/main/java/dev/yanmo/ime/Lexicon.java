@@ -184,8 +184,13 @@ final class Lexicon {
         }
     }
 
+    static boolean isAiApp(String packageName) {
+        return packageName != null && AI_APPS.contains(packageName);
+    }
+
     static String applicationGroup(String packageName) {
-        return AI_APPS.contains(packageName) ? AI_TOOLS : GLOBAL;
+        String category = Polish.applicationCategory(packageName);
+        return isValidGroup(category) ? category : GLOBAL;
     }
 
     static List<Entry> scoped(List<Entry> entries, String group) {

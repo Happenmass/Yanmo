@@ -256,7 +256,7 @@ export class DictationSession {
     const streamingActive = Boolean(this.previewEnabled || this.emittedSegments > 0);
     const includeWav = !streamingActive;
     const keepForArchive = Boolean(this.settings.keepHistory || streamingActive);
-    const finishPromise = this.native.call<FinishedRecording>('record.finish', {
+    const finishPromise = this.native.call('record.finish', {
       includeWav,
       keepForArchive,
     });
@@ -345,7 +345,7 @@ export class DictationSession {
 
     // If full-clip transcription is still needed and WAV was skipped in record.finish, fetch on demand.
     if (!this.pretranscribed && !this.audio) {
-      const fetched = await this.native.call<{ audioBase64?: string }>('audio.fetch', { taskId: this.taskId });
+      const fetched = await this.native.call('audio.fetch', { taskId: this.taskId });
       if (!this.host.isValid()) return;
       if (typeof fetched.audioBase64 !== 'string') {
         throw new Error('缺少录音文件。');
@@ -411,7 +411,7 @@ export class DictationSession {
     );
     const directCommit = this.action === 'dictation' && !this.settings.polishEnabled;
     if (directCommit && delta) {
-      const resp = await this.native.call<{ delivery?: string; name?: string; appKey?: string }>('insert', { text: delta });
+      const resp = await this.native.call('insert', { text: delta });
       if (this.host.isValid()) {
         this.committedStreamText += delta;
         if (resp.name) this.streamDestinationName = resp.name;

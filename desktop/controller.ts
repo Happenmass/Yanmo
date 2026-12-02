@@ -207,7 +207,7 @@ export class Controller extends EventEmitter {
     await this.checkModels();
   }
 
-  async permissions(request = false, guide: { app?: string; source?: Record<string, number> } = {}) {
+  async permissions(request = false, guide: { app?: string; source?: { x: number; y: number; width: number; height: number } } = {}) {
     this.state.native = await this.native.call('permissions', { request, ...guide });
     try {
       this.state.native = await this.native.call('configure', { bindings: this.bindings(), readContext: this.state.settings.readContext });
@@ -228,7 +228,7 @@ export class Controller extends EventEmitter {
       await this.cancelling;
       const [acpm, native] = await Promise.all([
         this.inference.checkStatus(settings, this.secrets()),
-        this.native.call<NativeStatus>('status'),
+        this.native.call('status'),
       ]);
       if (outdated()) return;
       this.state.acpm = acpm;
@@ -265,7 +265,7 @@ export class Controller extends EventEmitter {
     validateSettings(proposed);
     let native = this.state.native;
     if (JSON.stringify(proposed.shortcuts) !== JSON.stringify(this.state.settings.shortcuts) || proposed.readContext !== this.state.settings.readContext) {
-      native = await this.native.call<NativeStatus>('configure', { bindings: this.bindings(proposed), readContext: proposed.readContext });
+      native = await this.native.call('configure', { bindings: this.bindings(proposed), readContext: proposed.readContext });
     }
     const acpmChanged = JSON.stringify(proposed.acpm) !== JSON.stringify(this.state.settings.acpm);
     this.state.settings = proposed;
@@ -348,7 +348,7 @@ export class Controller extends EventEmitter {
     }
   }
 
-  private async begin(action: Action, captured?: Destination, showOverlay = true): Promise<Task | undefined> {
+  private async begin(action: Action, captured?: Destination, showOverlay = true, manuscriptID?: string): Promise<Task | undefined> {
     if (this.shuttingDown || busy(this.state.stage) || this.state.checking || this.state.captureAction) return;
     const needsAudio = action !== 'selectionTranslation' && showOverlay;
     const missingText = (action !== 'dictation' || !needsAudio) && this.state.runtime.capabilities.text === 'unavailable';
@@ -373,7 +373,7 @@ export class Controller extends EventEmitter {
       destination: {},
       lexicon: structuredClone(this.state.library.lexicon),
       started: Date.now(),
-      manuscriptID: randomUUID(),
+      manuscriptID: manuscriptID ?? randomUUID(),
       original: '',
       asrResults: [],
     };
@@ -390,7 +390,7 @@ export class Controller extends EventEmitter {
     try {
       await this.cancelling;
       if (!this.valid(task)) return;
-      task.destination = captured ?? await this.native.call<Destination>('capture', { readContext: task.settings.readContext });
+      task.destination = captured ?? await this.native.call('capture', { readContext: task.settings.readContext });
       if (!this.valid(task)) return;
       this.state.destinationName = task.destination.name || '言墨文稿';
       await this.native.call('active', { value: true });
@@ -516,7 +516,7 @@ export class Controller extends EventEmitter {
     this.state.asrResults = [];
     this.userEdited = false;
     try {
-      const audio = await this.native.call<{ path: string; seconds: number }>('audio.import', { path });
+      const audio = await this.native.call('audio.import', { path });
       task.audio = audio.path;
       if (!this.valid(task)) return;
       this.state.seconds = audio.seconds;
@@ -714,8 +714,8 @@ export class Controller extends EventEmitter {
           else this.learner.disarm();
           const transcript = task.original !== result.text && task.original.length <= 2000 ? task.original : undefined;
           const characters = characterCount(result.text!);
-          const response = await this.native.call<{ delivery: string; message?: string; name?: string; appKey?: string; dispatchReported?: boolean }>('insert', {
-            text: result.text,
+          const response = await this.native.call('insert', {
+            text: result.text!,
             inputEventId: task.id,
             characterCount: characters,
             ...(observationId ? { observationId, transcript } : {}),
@@ -772,7 +772,7 @@ export class Controller extends EventEmitter {
     this.changed();
     try {
       let text: string;
-      if (task.destination.id) ({ text } = await this.native.call<{ text: string }>('selection', { destinationId: task.destination.id }));
+      if (task.destination.id) ({ text } = await this.native.call('selection', { destinationId: task.destination.id }));
       else {
         // Native capture skips 言墨's own windows, so a selection there (e.g. the guide's practice field) is read from the page.
         text = (await this.ownSelection?.())?.trim() || '';
@@ -833,7 +833,7 @@ export class Controller extends EventEmitter {
     if (!this.state.draft) return;
     const text = this.state.draft;
     const selected = this.state.selectedID;
-    const task = await this.begin('dictation', {}, false);
+    const task = await this.begin('dictation', {}, false, selected ?? undefined);
     if (!task) return;
     task.manual = true;
     task.asrResults = structuredClone(this.state.asrResults);
@@ -993,10 +993,15 @@ export class Controller extends EventEmitter {
 
   updateDraft(id: string | null, text: string) {
     if (typeof text !== 'string') return;
-    if (id !== this.state.selectedID) {
+    const isCurrentSelection = id === this.state.selectedID;
+    if (!isCurrentSelection || busy(this.state.stage)) {
       if (!id || id === this.task?.manuscriptID) return;
       if (this.checkRemoteSyncConflict()) return;
       if (!this.store.library.manuscripts.some(item => item.id === id)) return;
+      if (isCurrentSelection) {
+        if (text !== this.state.draft) this.userEdited = true;
+        this.state.draft = text;
+      }
       try {
         this.store.updateManuscriptText(id, text, { userEdited: true });
         this.state.library = this.store.library;
@@ -1007,7 +1012,6 @@ export class Controller extends EventEmitter {
       this.changed();
       return;
     }
-    if (busy(this.state.stage)) return;
     if (this.checkRemoteSyncConflict()) return;
     if (text !== this.state.draft) this.userEdited = true;
     this.state.draft = text;

@@ -42,7 +42,6 @@ export class NativeBridge extends EventEmitter {
       ? [args?: BridgeCommandMap[K]['args']]
       : [args: BridgeCommandMap[K]['args']]
   ): Promise<BridgeCommandMap[K]['result']>;
-  async call<T = any>(command: string, args?: Record<string, unknown>): Promise<T>;
   async call(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
     await this.start();
     const id = randomUUID();

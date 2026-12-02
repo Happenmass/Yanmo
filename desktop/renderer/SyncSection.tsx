@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AcpmPairedDeviceDTO } from '../acpm';
-import type { MainWindowState, SyncHubSummary } from '../shared';
+import type { ActionArgs, ActionMap, ActionName, ActionResponse, MainWindowState } from '../ipc-contract';
+import type { SyncHubSummary } from '../shared';
+import { api } from './components/Brand';
 import { encodeQrMatrix } from './qrcode';
-
-type ActionResult<T = unknown> = { ok: boolean; data?: T; error?: string };
-
-const invoke = <T = unknown>(action: string, args?: unknown) =>
-  window.yanmo.invoke(action, args) as Promise<ActionResult<T>>;
 
 type ActiveQr =
   | { kind: 'invite'; qrUri: string; expiresAtMs: number; scopes: ('inference' | 'yanmo.sync')[] }
@@ -108,7 +105,7 @@ export function SyncSection({ state }: { state: MainWindowState }) {
       setDevicesLoaded(false);
       return;
     }
-    const res = await invoke<AcpmPairedDeviceDTO[]>('syncListDevices');
+    const res = await api('syncListDevices');
     if (res.ok && Array.isArray(res.data)) {
       setDevices(res.data.filter(d => d.revoked_at_ms === null || d.revoked_at_ms === undefined));
       setDevicesLoaded(true);
@@ -133,8 +130,7 @@ export function SyncSection({ state }: { state: MainWindowState }) {
     const sessionId = activeQr.sessionId;
     const timer = setInterval(() => {
       if (cancelled || Date.now() >= activeQr.expiresAtMs) return;
-      void window.yanmo.invoke('syncCompleteJoinWait', { sessionId }).then(raw => {
-        const res = raw as ActionResult;
+      void api('syncCompleteJoinWait', { sessionId }).then(res => {
         if (!cancelled && res.ok) {
           setActiveQr(null);
           void loadDevices();
@@ -147,10 +143,14 @@ export function SyncSection({ state }: { state: MainWindowState }) {
     };
   }, [activeQr, loadDevices]);
 
-  const runAction = async <T,>(key: string, action: string, args?: unknown): Promise<ActionResult<T>> => {
+  const runAction = async <K extends ActionName>(
+    key: string,
+    action: K,
+    ...args: ActionArgs<K>
+  ): Promise<ActionResponse<ActionMap[K]['result']>> => {
     setBusyAction(key);
     try {
-      return await invoke<T>(action, args);
+      return await api(action, ...args);
     } finally {
       setBusyAction(null);
     }
@@ -174,7 +174,7 @@ export function SyncSection({ state }: { state: MainWindowState }) {
       setRecoveryCode(null);
       return;
     }
-    const res = await runAction<{ recoveryCode: string }>('recovery', 'syncExportRecoveryCode');
+    const res = await runAction('recovery', 'syncExportRecoveryCode');
     if (res.ok && res.data?.recoveryCode) {
       setRecoveryCode(res.data.recoveryCode);
     }
@@ -193,14 +193,14 @@ export function SyncSection({ state }: { state: MainWindowState }) {
   const createInvite = async () => {
     const scopes: ('inference' | 'yanmo.sync')[] =
       inviteScope === 'inference' ? ['inference'] : ['inference', 'yanmo.sync'];
-    const res = await runAction<{ qrUri: string; expiresAtMs: number }>('invite', 'syncCreateInvite', { scopes });
+    const res = await runAction('invite', 'syncCreateInvite', { scopes });
     if (res.ok && res.data?.qrUri) {
       setActiveQr({ kind: 'invite', qrUri: res.data.qrUri, expiresAtMs: res.data.expiresAtMs, scopes });
     }
   };
 
   const startJoinWait = async () => {
-    const res = await runAction<{ qrUri: string; sessionId: string; expiresAtMs: number }>('joinWait', 'syncCreateJoinWait');
+    const res = await runAction('joinWait', 'syncCreateJoinWait');
     if (res.ok && res.data?.qrUri) {
       setActiveQr({
         kind: 'join_wait',
@@ -251,7 +251,7 @@ export function SyncSection({ state }: { state: MainWindowState }) {
   };
 
   const copyText = async (label: string, text: string) => {
-    await invoke('copyText', text);
+    await api('copyText', text);
     setCopiedLabel(label);
     setTimeout(() => setCopiedLabel(prev => (prev === label ? null : prev)), 1500);
   };
@@ -403,7 +403,7 @@ export function SyncSection({ state }: { state: MainWindowState }) {
                 <input
                   type="checkbox"
                   checked={settings.syncAutoCacheBlobs}
-                  onChange={event => void invoke('settings', { syncAutoCacheBlobs: event.target.checked })}
+                  onChange={event => void api('settings', { syncAutoCacheBlobs: event.target.checked })}
                 />
                 <span>自动上传并缓存录音与截屏附件（关闭时按需下载）</span>
               </label>

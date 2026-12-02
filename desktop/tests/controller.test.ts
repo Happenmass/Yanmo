@@ -1660,3 +1660,75 @@ test('切换选中文稿或开始新录音后，flush 旧文稿草稿仍持久�
     await close();
   }
 });
+
+test('preparing/划词翻译期间 flush 当前选中文稿草稿不丢失，手动重整当前文稿时仍阻断并发修改', async () => {
+  const { controller, directory, inference, native, close } = fixture(false, true);
+  try {
+    controller.store.library.manuscripts.push({
+      id: 'ms-busy-flush',
+      date: 300,
+      original: '原始丙',
+      text: '初始丙',
+      seconds: 2,
+      application: 'Notes',
+      polished: true,
+    });
+    controller.store.persist();
+    controller.reloadLibraryFromStore();
+    controller.select('ms-busy-flush');
+
+    let releaseSelection!: () => void;
+    const baseCall = native.call.bind(native);
+    native.call = async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === 'capture') return { id: 'sel-dest-1', name: 'Browser' };
+      if (command === 'selection') {
+        await new Promise<void>(resolve => { releaseSelection = resolve; });
+        return { text: 'hello world' };
+      }
+      return baseCall(command, args);
+    };
+    inference.mode = 'translation';
+
+    const selPromise = controller.perform('selectionTranslation');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(controller.state.stage, 'preparing');
+    assert.equal(controller.state.selectedID, 'ms-busy-flush');
+
+    // 防抖定时器在划词翻译期间触发，仍应持久保存当前选中已入库文稿
+    controller.updateDraft('ms-busy-flush', '划词翻译期间保存的丙');
+    assert.equal(controller.state.draft, '划词翻译期间保存的丙');
+    assert.equal(controller.store.library.manuscripts.find(m => m.id === 'ms-busy-flush')?.text, '划词翻译期间保存的丙');
+    assert.equal(controller.store.library.manuscripts.find(m => m.id === 'ms-busy-flush')?.userEdited, true);
+
+    releaseSelection();
+    await selPromise;
+
+    const reopened = new LibraryStore(directory, defaultSettings());
+    try {
+      assert.equal(reopened.library.manuscripts.find(m => m.id === 'ms-busy-flush')?.text, '划词翻译期间保存的丙');
+    } finally {
+      reopened.close();
+    }
+
+    // 手动重整当前选中文稿（task.manuscriptID === selectedID）时，仍禁止并发 updateDraft 覆盖
+    let releasePolish!: () => void;
+    inference.run = async (request, _audio, emit) => {
+      inference.requests.push(request);
+      if (request.operation === 'polish') {
+        await new Promise<void>(resolve => { releasePolish = resolve; });
+        emit({ task_id: request.task_id, event: 'result', text: '重整完成丙', processed: true });
+      }
+    };
+    const polishPromise = controller.polishDraft();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.notEqual(controller.state.stage, 'idle');
+    controller.updateDraft('ms-busy-flush', '重整期间被误改');
+    assert.equal(controller.state.draft, '划词翻译期间保存的丙');
+    assert.equal(controller.store.library.manuscripts.find(m => m.id === 'ms-busy-flush')?.text, '划词翻译期间保存的丙');
+    releasePolish();
+    await polishPromise;
+    assert.equal(controller.state.draft, '重整完成丙');
+  } finally {
+    await close();
+  }
+});

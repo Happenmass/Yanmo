@@ -135,7 +135,7 @@ final class Polish {
         if (MESSAGING_APPS.contains(packageName)) return "messaging";
         if (DOCUMENT_APPS.contains(packageName)) return "document";
         if (EMAIL_APPS.contains(packageName)) return "email";
-        if (Lexicon.AI_TOOLS.equals(Lexicon.applicationGroup(packageName))) return "ai_tools";
+        if (Lexicon.isAiApp(packageName)) return "ai_tools";
         return "general";
     }
 

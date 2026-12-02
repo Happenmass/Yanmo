@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Cloud, X } from 'lucide-react';
-import { type Library, type MainWindowState, type Page } from '../shared';
+import { type MainWindowState } from '../ipc-contract';
+import { type Library, type Page } from '../shared';
 import { api, BrandMark, capabilityLabel, Dot, InkDrop, keycap, Mountains, PaperFibers } from './components/Brand';
 import { ModelSetup, modelsReady, Onboarding } from './pages/Onboarding';
 import { Desk } from './pages/Desk';

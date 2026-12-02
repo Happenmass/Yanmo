@@ -540,9 +540,11 @@ final class SyncStore {
                         Lexicon.Entry existingTerm = findLexiconEntry(mutableLexicon, keyMacKey,
                                 existingSync != null ? existingSync.localId : null, dc.change.recordKey);
                         SyncModels.LexiconRecord localRec = existingTerm == null ? null : toLexiconRecord(existingTerm);
+                        SyncModels.SyncEntryRow effectiveLocalSync =
+                                (existingSync != null && (existingSync.deleted || localRec != null)) ? existingSync : null;
 
                         SyncMerge.LexiconOutcome outcome = SyncMerge.mergeLexiconState(
-                                localRec, existingSync, dc.change.recordKey, dc.payload,
+                                localRec, effectiveLocalSync, dc.change.recordKey, dc.payload,
                                 dc.change.versionHlc, dc.change.originDeviceId, dc.change.deleted,
                                 updatedAtMs, deviceId, clock::tick
                         );
@@ -578,7 +580,8 @@ final class SyncStore {
                                 );
                             }
                         }
-                        if (outcome.changed || existingSync == null || outcome.fromRemoteExact) {
+                        if (outcome.changed || existingSync == null || outcome.fromRemoteExact
+                                || !outcome.syncEntry.versionHlc.equals(existingSync.versionHlc)) {
                             upsertSyncEntry(db, outcome.syncEntry);
                         }
                         if (outcome.fromRemoteExact

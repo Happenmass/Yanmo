@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { ACTIONS, type OverlayWindowState } from '../../shared';
+import { type OverlayWindowState } from '../../ipc-contract';
+import { ACTIONS } from '../../shared';
 import { api, BrushCheck, BrushMeter, formatDuration, InkDrop } from '../components/Brand';
 
 function OverlayContent({ state }: { state: OverlayWindowState }) {
