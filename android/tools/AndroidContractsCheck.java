@@ -185,6 +185,25 @@ public final class AndroidContractsCheck {
         java.util.List<String> words = Lexicon.hotwords(entries, Lexicon.MESSAGING);
         require(words.contains("微信群词") && words.contains("全局词") && !words.contains("文档专用词"),
                 "Lexicon.hotwords failed 6-group runtime scoping for messaging: " + words);
+
+        java.util.List<Lexicon.Entry> displayInput = Arrays.asList(
+                new Lexicon.Entry("legacy", "旧词", Lexicon.GLOBAL, 99, 999, 0),
+                new Lexicon.Entry("older", "高频旧词", Lexicon.GLOBAL, 50, 500, 100),
+                new Lexicon.Entry("tie-b", "Beta", Lexicon.GLOBAL, 1, 0, 150),
+                new Lexicon.Entry("tie-a", "Alpha", Lexicon.GLOBAL, 1, 0, 150),
+                new Lexicon.Entry("tie-hit", "高命中同刻", Lexicon.GLOBAL, 3, 0, 150),
+                new Lexicon.Entry("newest", "最新词", Lexicon.GLOBAL, 0, 0, 200)
+        );
+        java.util.List<String> beforeIds = new java.util.ArrayList<>();
+        for (Lexicon.Entry e : displayInput) beforeIds.add(e.id);
+        java.util.List<Lexicon.Entry> sorted = Lexicon.sortNewestFirst(displayInput);
+        java.util.List<String> sortedIds = new java.util.ArrayList<>();
+        for (Lexicon.Entry e : sorted) sortedIds.add(e.id);
+        java.util.List<String> afterIds = new java.util.ArrayList<>();
+        for (Lexicon.Entry e : displayInput) afterIds.add(e.id);
+        require(sortedIds.equals(Arrays.asList("newest", "tie-hit", "tie-a", "tie-b", "older", "legacy")),
+                "Lexicon.sortNewestFirst order mismatch: " + sortedIds);
+        require(afterIds.equals(beforeIds), "Lexicon.sortNewestFirst mutated input list");
     }
 
     public static void main(String[] args) throws Exception {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pencil, X } from 'lucide-react';
 import { type MainWindowState } from '../../ipc-contract';
-import { busy, type Library, type Term, type TermGroup, TERM_GROUPS } from '../../shared';
+import { busy, type Library, sortLexiconNewestFirst, type Term, type TermGroup, TERM_GROUPS } from '../../shared';
 import { api } from '../components/Brand';
 
 const DICTIONARY_TABS = ['all', ...Object.keys(TERM_GROUPS) as TermGroup[]] as const;
@@ -26,9 +26,11 @@ export function Dictionary({ state, library }: { state: MainWindowState; library
   };
 
   const query = search.trim().toLocaleLowerCase();
-  const entries = library.lexicon.filter(item =>
-    (tab === 'all' || (item.group ?? 'global') === tab)
-    && item.term.toLocaleLowerCase().includes(query),
+  const entries = sortLexiconNewestFirst(
+    library.lexicon.filter(item =>
+      (tab === 'all' || (item.group ?? 'global') === tab)
+      && item.term.toLocaleLowerCase().includes(query),
+    ),
   );
 
   return (

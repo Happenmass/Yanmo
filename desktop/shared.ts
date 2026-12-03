@@ -50,6 +50,13 @@ export interface Term {
   group?: TermGroup; matchCount?: number; lastMatchedAt?: number; createdAt?: number;
 }
 export interface Library { manuscripts: Manuscript[]; lexicon: Term[] }
+
+export function sortLexiconNewestFirst(lexicon: readonly Term[]): Term[] {
+  return lexicon
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => (b.item.createdAt ?? 0) - (a.item.createdAt ?? 0) || b.index - a.index)
+    .map(({ item }) => item);
+}
 export type Capability = 'asr' | 'text';
 export type CapabilitySource = 'acpm' | 'online' | 'unavailable';
 export interface OnlineEndpoint { enabled: boolean; baseURL: string; model: string }

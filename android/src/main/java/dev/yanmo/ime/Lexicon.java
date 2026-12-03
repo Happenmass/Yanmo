@@ -36,6 +36,8 @@ final class Lexicon {
     private static final Comparator<Entry> RANK = Comparator.comparingLong((Entry entry) -> entry.matchCount)
             .thenComparingLong(entry -> entry.lastMatchedAt).thenComparingLong(entry -> entry.createdAt)
             .reversed().thenComparing(entry -> termKey(entry.term));
+    private static final Comparator<Entry> NEWEST_FIRST = Comparator.comparingLong((Entry entry) -> entry.createdAt)
+            .reversed().thenComparing(RANK);
     private static final String ENTRIES = "entries";
     private static volatile SyncHook syncHook;
 
@@ -137,6 +139,12 @@ final class Lexicon {
         }
         entries.sort(RANK);
         return entries;
+    }
+
+    static List<Entry> sortNewestFirst(List<Entry> entries) {
+        List<Entry> sorted = new ArrayList<>(entries);
+        sorted.sort(NEWEST_FIRST);
+        return sorted;
     }
 
     static synchronized void save(Context context, String id, String term, String group) throws IOException {

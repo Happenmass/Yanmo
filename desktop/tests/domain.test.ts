@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { checkAcpmURL, cocoaNow, defaultSettings, FN_MODIFIER, migrateSettings, shortcutID, shortcutLabel, shortcutNeedsEventTap, validateSettings } from '../shared';
+import { checkAcpmURL, cocoaNow, defaultSettings, FN_MODIFIER, migrateSettings, shortcutID, shortcutLabel, shortcutNeedsEventTap, sortLexiconNewestFirst, validateSettings } from '../shared';
 import { LibraryStore } from '../store';
 import { renderMarkdown } from '../renderer/markdown';
 
@@ -152,4 +152,22 @@ test('统一 SQLite 数据库保存发生时间、Opus 音频、多路转写与�
     assert.equal(reopened.getAudio('old'), undefined);
     reopened.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('词库展示按录入时间倒序排列，同毫秒按插入逆序且无时间戳旧词条排在后', () => {
+  const input = [
+    { id: 'legacy-1', term: '旧词一' },
+    { id: 'legacy-2', term: '旧词二' },
+    { id: 't100', term: '较早词', createdAt: 100 },
+    { id: 't200-a', term: '同刻先加', createdAt: 200 },
+    { id: 't200-b', term: '同刻后加', createdAt: 200 },
+    { id: 'synced-old', term: '同步旧词', createdAt: 50 },
+  ];
+  const snapshot = input.map(item => ({ ...item }));
+  const sorted = sortLexiconNewestFirst(input);
+  assert.deepEqual(
+    sorted.map(item => item.id),
+    ['t200-b', 't200-a', 't100', 'synced-old', 'legacy-2', 'legacy-1'],
+  );
+  assert.deepEqual(input, snapshot);
 });

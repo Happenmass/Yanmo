@@ -122,6 +122,7 @@ test('词库类别切换、页内搜索及词条改组', async () => {
   await page.getByRole('textbox', { name: '词语', exact: true }).fill('GlobalFixture');
   await page.getByRole('button', { name: '加入词库', exact: true }).click();
   await expect(page.locator('.term-card')).toHaveCount(2);
+  await expect(page.locator('.term-card h3')).toHaveText(['GlobalFixture', 'YanmoFixture']);
   const tabs = page.getByRole('tablist', { name: '词库类别' });
   const globalTab = tabs.getByRole('tab', { name: '全局', exact: true });
   const aiTab = tabs.getByRole('tab', { name: 'AI 工具', exact: true });

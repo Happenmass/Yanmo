@@ -775,9 +775,9 @@ public final class YanmoActivity extends ComponentActivity {
         filterScroll.addView(filters);
         LinearLayout results = vertical();
         page.addView(results);
-        paragraph("词条按听写命中次数和最近命中排序，作为热词传入本地语音识别。", colors.secondary);
+        paragraph("词条按录入时间倒序显示；听写时按命中次数和最近命中优先作为热词传入本地语音识别。", colors.secondary);
         addParagraph(results, "正在读取词库…", colors.secondary);
-        load(() -> Lexicon.list(this), entries -> {
+        load(() -> Lexicon.sortNewestFirst(Lexicon.list(this)), entries -> {
             dictionaryQuery = search.getText().toString();
             Consumer<String> select = group -> {
                 dictionaryGroup = group;
