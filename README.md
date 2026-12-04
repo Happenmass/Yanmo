@@ -12,7 +12,7 @@
 
 ## 下载安装
 
-- **Mac 桌面端**：从[下载页](https://happenmass.github.io/Yanmo/)或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest) 下载 `Yanmo-1.0.6-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」。要求 Apple Silicon、macOS 14+。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
+- **Mac 桌面端**：从[下载页](https://happenmass.github.io/Yanmo/)或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest) 下载 `Yanmo-1.0.7-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」。要求 Apple Silicon、macOS 14+。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
 - **Android 输入法**：在 [android-v1.15.94-yanmo.25](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.25) 下载签名 APK（`arm64-v8a`，最低 Android 9），详情见 [言墨 Android 说明](android/README.md)。
 
 从 0.4.6 起（Android 从 `yanmo.19` 起），可在「设置 → 软件更新」或言墨菜单中检查更新。确认后，言墨会下载并校验 GitHub 安装包（Mac 校验证书与 SHA-256，Android 校验 SHA-256 与同发布签名），完整退出后替换或调起系统安装器完成更新。正式版和 Mac 原生录音桥接均使用团队 ID `299DDXTQH5` 的 Developer ID Application 身份签名，安装包的 SHA-256 见对应版本的 GitHub Release。
@@ -30,6 +30,7 @@
 
 ## 主要功能
 
+- **1.0.7 Mac SenseVoice 中/英文双路复核与口述延迟优化**：当 `AcpmRuntime` 已安装非流式 CPU ONNX `sensevoice-small` 且主路检测为中文或英文时，自动补充第二路 `SenseVoice Small` 复核候选（流式预览定稿按需取回缓存录音复核，失败或非中英文安全降级）；同步落地 16 kHz 抗混叠重采样、录音起止/归档/截屏与剪贴板恢复异步化、录音期间润色 KV 前缀预热，以及 25 秒 `Enter` / `Command+Enter` 与文稿编辑防抖纠词学习。
 - **1.0.6 双端词库展示按录入时间倒序（Mac 与 Android `yanmo.25`）**：Mac 与 Android 端「词库」页面词条列表改为按录入时间倒序排列（最新录入排在最前），同时保持本地存储顺序、跨端同步元信息与 ASR 热词按命中频次及最近命中排序策略不变。
 - **1.0.5 全端架构收敛、跨端契约与 Android 6 组热词协同（Mac 与 Android `yanmo.24`）**：双端统一至 `main` 主线，三端（Desktop TS / Swift / Android）接入共享 `contracts/`；桌面端完成 SQLite 实体级原子写、会话/推理分层解耦、强类型分窗 IPC 推流与防抖草稿/状态序号保护；Android 端全面放开全部 6 个规范分组的词库管理、按组去重、跨端同步与运行时 ASR 热词／纠词学习作用域，并双端同步加固墓碑分裂预防与事务前校验。
 - **1.0.4 双端按应用自动风格路由与模型感知指令（Mac 与 Android `yanmo.22`）**：双端默认整理风格设为「按应用自动」——聊天应用自动路由至「即时消息」，文档应用路由至「文档段落」，其余应用使用「自然整理」，手动固定风格可全局覆盖；保持 `engine/polish.txt` 冻结不变，按模型是否为言墨专项微调（`yanmo-correct-*`）自动匹配训练短指令或通用模型扩写规则（`style-v12` 已发布 HF / ModelScope）。
