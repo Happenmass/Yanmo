@@ -1,13 +1,13 @@
 import AppKit
 import YanmoCore
 
-/// Keep the last dictation in memory until the next eligible Return in the same app or expiry.
+/// Keep the last dictation in memory until the next eligible Return/Cmd-Return in the same app or expiry (25s).
 @MainActor
 public final class CorrectionObservation {
     private var written: String
     private var transcript: String?
     private let targetPID: pid_t
-    private let deadline = ProcessInfo.processInfo.systemUptime + 10
+    private let deadline = ProcessInfo.processInfo.systemUptime + 25
     private var timer: Timer?
     private let completion: (String, String, String?) -> Void
 
@@ -17,7 +17,7 @@ public final class CorrectionObservation {
         self.transcript = transcript
         self.targetPID = targetPID
         self.completion = completion
-        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.stop() }
         }
     }

@@ -9,6 +9,7 @@ export interface AcpmMockOptions {
   installedText?: string[];
   vadInstalled?: boolean;
   transcript?: string;
+  secondaryTranscript?: string;
   language?: string;
   vadSegments?: { start_ms: number; end_ms: number }[];
   chatReply?: (promptCacheKey: string | undefined, userContent: string) => string;
@@ -54,12 +55,16 @@ export async function startAcpmMock(initial: AcpmMockOptions = {}): Promise<Acpm
         return;
       }
       if (req.url === '/v1/models') {
-        const asrIds = ['qwen3-asr-1.7b', 'qwen3-asr-0.6b'];
+        const asrModels = [
+          { id: 'qwen3-asr-1.7b', display_name: 'Qwen3-ASR 1.7B' },
+          { id: 'qwen3-asr-0.6b', display_name: 'Qwen3-ASR 0.6B' },
+          { id: 'sensevoice-small', display_name: 'SenseVoice Small (CPU)' },
+        ];
         const models = [
-          ...asrIds.map(id => ({
+          ...asrModels.map(({ id, display_name }) => ({
             id,
             capability: 'asr',
-            display_name: id === 'qwen3-asr-1.7b' ? 'Qwen3-ASR 1.7B' : 'Qwen3-ASR 0.6B',
+            display_name,
             installed: options.installedAsr!.includes(id),
             state: options.installedAsr!.includes(id) ? 'WARM' : 'STOPPED',
             pin_policy: 'auto',
@@ -99,9 +104,17 @@ export async function startAcpmMock(initial: AcpmMockOptions = {}): Promise<Acpm
         return;
       }
       if (req.url === '/v1/audio/transcriptions') {
+        let isSenseVoice = false;
+        try {
+          isSenseVoice = (JSON.parse(body) as { model?: string })?.model === 'sensevoice-small';
+        } catch {
+          isSenseVoice = /name="model"\r?\n\r?\nsensevoice-small(?:\r?\n|$)/.test(body);
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          text: options.transcript ?? '预算三千五百元，周五交付，不是周四。',
+          text: isSenseVoice
+            ? (options.secondaryTranscript ?? options.transcript ?? '预算三千五百元，周五交付，不是周四。')
+            : (options.transcript ?? '预算三千五百元，周五交付，不是周四。'),
           language: options.language ?? 'zh',
           duration_ms: 1600,
           segments: [],

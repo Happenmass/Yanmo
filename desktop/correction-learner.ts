@@ -7,13 +7,21 @@ import type { AcpmRuntimeInfo, Settings, Term, TermGroup } from './shared';
 import type { LibraryStore } from './store';
 
 /**
- * Tracks post-dictation user edits for 10 seconds, extracts novel terms via LLM,
- * atomically appends them to SQLite, and manages the 6-second undoable toast state.
+ * Tracks post-dictation user edits for 25 seconds (and debounced manuscript edits),
+ * extracts novel terms via LLM, atomically appends them to SQLite, and manages the
+ * 6-second undoable toast state.
  */
 export class CorrectionLearner {
   private observation?: { id: string; group: TermGroup };
   private learned: Term[] = [];
   private dismissTimer?: NodeJS.Timeout;
+  private readonly manuscriptEdits = new Map<string, {
+    baseText: string;
+    editedText: string;
+    transcript?: string;
+    group: TermGroup;
+    timer?: NodeJS.Timeout;
+  }>();
 
   constructor(
     private readonly store: LibraryStore,
@@ -28,6 +36,7 @@ export class CorrectionLearner {
     private readonly onLibrarySynced: () => void,
     private readonly onToastUpdated: (terms: string[] | undefined) => void,
     private readonly onNotice: (message: string) => void,
+    private readonly manuscriptEditDebounceMs = 2500,
   ) {}
 
   arm(id: string, group: TermGroup): void {
@@ -36,6 +45,56 @@ export class CorrectionLearner {
 
   disarm(): void {
     this.observation = undefined;
+  }
+
+  scheduleManuscriptEdit(entry: {
+    manuscriptId: string;
+    baseText: string;
+    editedText: string;
+    transcript?: string;
+    group: TermGroup;
+  }): void {
+    if (!entry.manuscriptId || typeof entry.baseText !== 'string' || typeof entry.editedText !== 'string') return;
+    const existing = this.manuscriptEdits.get(entry.manuscriptId);
+    if (existing?.timer) clearTimeout(existing.timer);
+    const baseText = existing ? existing.baseText : entry.baseText;
+    const transcript = existing?.transcript ?? entry.transcript;
+    const group = existing ? existing.group : entry.group;
+    if (!hasCorrectionDiff(baseText, entry.editedText)) {
+      this.manuscriptEdits.delete(entry.manuscriptId);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void this.flushManuscriptEdit(entry.manuscriptId);
+    }, Math.max(0, this.manuscriptEditDebounceMs));
+    this.manuscriptEdits.set(entry.manuscriptId, {
+      baseText,
+      editedText: entry.editedText,
+      transcript,
+      group,
+      timer,
+    });
+  }
+
+  cancelManuscriptEdit(manuscriptId?: string): void {
+    if (manuscriptId !== undefined) {
+      const existing = this.manuscriptEdits.get(manuscriptId);
+      if (existing?.timer) clearTimeout(existing.timer);
+      this.manuscriptEdits.delete(manuscriptId);
+      return;
+    }
+    for (const pending of this.manuscriptEdits.values()) {
+      if (pending.timer) clearTimeout(pending.timer);
+    }
+    this.manuscriptEdits.clear();
+  }
+
+  private async flushManuscriptEdit(manuscriptId: string): Promise<void> {
+    const pending = this.manuscriptEdits.get(manuscriptId);
+    if (!pending) return;
+    if (pending.timer) clearTimeout(pending.timer);
+    this.manuscriptEdits.delete(manuscriptId);
+    await this.learnFromDiff(pending.baseText, pending.editedText, pending.group, pending.transcript);
   }
 
   syncToastOnStateChange(busy: boolean, currentTerms?: string[]): string[] | undefined {
@@ -62,7 +121,22 @@ export class CorrectionLearner {
     const observation = this.observation;
     if (!observation || value.observationId !== observation.id) return;
     this.observation = undefined;
-    if (typeof value.original !== 'string' || typeof value.text !== 'string' || !hasCorrectionDiff(value.original, value.text)) return;
+    if (typeof value.original !== 'string' || typeof value.text !== 'string') return;
+    await this.learnFromDiff(
+      value.original,
+      value.text,
+      observation.group,
+      typeof value.transcript === 'string' && value.transcript ? value.transcript : undefined,
+    );
+  }
+
+  private async learnFromDiff(
+    original: string,
+    corrected: string,
+    group: TermGroup,
+    transcript?: string,
+  ): Promise<void> {
+    if (!hasCorrectionDiff(original, corrected)) return;
 
     const ctx = this.getContext();
     const runtime = decideRuntime(ctx.settings.online, ctx.acpm);
@@ -71,11 +145,11 @@ export class CorrectionLearner {
     let candidates: string[];
     try {
       candidates = await this.inference.extractCorrectionTerms(
-        value.original,
-        value.text,
+        original,
+        corrected,
         ctx.settings,
         ctx.secrets,
-        typeof value.transcript === 'string' && value.transcript ? value.transcript : undefined,
+        transcript,
         undefined,
         runtime.capabilities.text === 'acpm',
       );
@@ -87,7 +161,7 @@ export class CorrectionLearner {
     const afterRuntime = decideRuntime(after.settings.online, after.acpm);
     if (after.shuttingDown || afterRuntime.capabilities.text === 'unavailable') return;
 
-    const scope = scopedTerms(this.store.library.lexicon, observation.group);
+    const scope = scopedTerms(this.store.library.lexicon, group);
     const seen = new Set([...scope.application, ...scope.global].map(item => termKey(item.term)));
     const terms = candidates.filter(term => {
       const key = termKey(term);
@@ -102,7 +176,7 @@ export class CorrectionLearner {
       term,
       hint: '',
       aliases: [],
-      group: observation.group,
+      group,
       createdAt: Date.now(),
     }));
     let added: Term[];

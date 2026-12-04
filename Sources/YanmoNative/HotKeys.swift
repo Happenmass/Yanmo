@@ -122,7 +122,7 @@ public final class HotKeys {
                 onAction?(binding.action)
                 return true
             }
-            if !capturing, !keyEvent.isARepeat, shortcut.modifiers == 0,
+            if !capturing, !keyEvent.isARepeat, (shortcut.modifiers == 0 || shortcut.modifiers == UInt32(cmdKey)),
                keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter {
                 onReturn?()
             }

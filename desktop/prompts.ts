@@ -104,6 +104,16 @@ export function buildPolishPayload(request: PromptRequestInput) {
   };
 }
 
+/**
+ * Serializes the exact leading JSON slice of `buildPolishPayload` up through `"ASR_RESULTS":[`
+ * so `AcpmRuntime` can prefill INSTRUCTION + context KV state during live recording.
+ */
+export function buildPolishPrefixJson(request: Omit<PromptRequestInput, 'text' | 'asr_results' | 'user_text'>): string {
+  const base = buildPolishPayload({ ...request, text: '' });
+  const serialized = JSON.stringify({ ...base, ASR_RESULTS: [] });
+  return serialized.slice(0, -2);
+}
+
 export function buildFusionPayload(
   request: PromptRequestInput,
   task: 'verbatim' | 'translate',

@@ -219,6 +219,13 @@ export interface AcpmChatCompletionResponse {
   usage?: Record<string, unknown>;
 }
 
+export interface AcpmChatPrefillResponse {
+  model: string;
+  prefix_tokens: number;
+  kv_cache_hit: boolean;
+  prefill_ms: number;
+}
+
 export type AcpmPriority = 'interactive' | 'normal' | 'batch';
 
 export class AcpmDiscoveryError extends Error {

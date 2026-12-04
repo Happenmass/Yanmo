@@ -169,6 +169,7 @@ public struct InputDestination {
             if let accessibleText { return try checked(accessibleText) }
             throw EngineError(message: "原应用已切换，请重新选中文字再翻译。")
         }
+        await MainActor.run { Self.flushPendingClipboardRestore() }
         let clipboard = NSPasteboard.general
         let saved: [[NSPasteboard.PasteboardType: Data]] = (clipboard.pasteboardItems ?? []).map { item in
             Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
@@ -211,6 +212,30 @@ public struct InputDestination {
         throw EngineError(message: "没有读取到选中文字。请确认文本可复制；图片中的文字暂不支持。")
     }
 
+    @MainActor
+    private static var pendingClipboardRestore: (task: Task<Void, Never>, ownChange: Int, saved: [[NSPasteboard.PasteboardType: Data]])?
+
+    @MainActor
+    private static func restoreClipboard(_ saved: [[NSPasteboard.PasteboardType: Data]], ifChangeCount ownChange: Int) {
+        let clipboard = NSPasteboard.general
+        guard clipboard.changeCount == ownChange else { return }
+        clipboard.clearContents()
+        let items = saved.map { values -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, data) in values { item.setData(data, forType: type) }
+            return item
+        }
+        if !items.isEmpty { clipboard.writeObjects(items) }
+    }
+
+    @MainActor
+    public static func flushPendingClipboardRestore() {
+        guard let pending = pendingClipboardRestore else { return }
+        pendingClipboardRestore = nil
+        pending.task.cancel()
+        restoreClipboard(pending.saved, ifChangeCount: pending.ownChange)
+    }
+
     /// Deliver a normal paste to the application that owns focus now. The
     /// recording-time AX snapshot is context only, never an insertion lock.
     @MainActor
@@ -222,33 +247,45 @@ public struct InputDestination {
             throw EngineError(message: "无法创建粘贴操作，请手动复制正文。")
         }
         let clipboard = NSPasteboard.general
-        let saved: [[NSPasteboard.PasteboardType: Data]] = (clipboard.pasteboardItems ?? []).map { item in
-            Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+        let saved: [[NSPasteboard.PasteboardType: Data]]
+        if let pending = pendingClipboardRestore {
+            pendingClipboardRestore = nil
+            pending.task.cancel()
+            if clipboard.changeCount == pending.ownChange {
+                saved = pending.saved
+            } else {
+                saved = (clipboard.pasteboardItems ?? []).map { item in
+                    Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+                }
+            }
+        } else {
+            saved = (clipboard.pasteboardItems ?? []).map { item in
+                Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+            }
         }
         clipboard.clearContents()
         let staged = clipboard.setString(text, forType: .string)
         let ownChange = clipboard.changeCount
-        defer {
-            if clipboard.changeCount == ownChange {
-                clipboard.clearContents()
-                let items = saved.map { values -> NSPasteboardItem in
-                    let item = NSPasteboardItem()
-                    for (type, data) in values { item.setData(data, forType: type) }
-                    return item
-                }
-                if !items.isEmpty { clipboard.writeObjects(items) }
-            }
+        guard staged else {
+            restoreClipboard(saved, ifChangeCount: ownChange)
+            throw EngineError(message: "无法准备粘贴文本，请手动复制正文。")
         }
-        guard staged else { throw EngineError(message: "无法准备粘贴文本，请手动复制正文。") }
         // Resolve immediately before posting; do not activate a recorded app,
         // compare old selections, inspect AX setters, or gate on field visibility.
         guard let application = NSWorkspace.shared.frontmostApplication else {
+            restoreClipboard(saved, ifChangeCount: ownChange)
             throw EngineError(message: "没有前台应用，正文已保留，请手动复制。")
         }
         down.flags = .maskCommand; up.flags = .maskCommand
         down.postToPid(application.processIdentifier); up.postToPid(application.processIdentifier)
         didPostPaste?(application)
-        try await Task.sleep(nanoseconds: 650_000_000)
+        let restoreTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard !Task.isCancelled, let current = pendingClipboardRestore, current.ownChange == ownChange else { return }
+            pendingClipboardRestore = nil
+            restoreClipboard(current.saved, ifChangeCount: current.ownChange)
+        }
+        pendingClipboardRestore = (task: restoreTask, ownChange: ownChange, saved: saved)
         return application.localizedName ?? "当前应用"
     }
 

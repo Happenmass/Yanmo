@@ -1,7 +1,7 @@
-import type { InferenceClient, InferenceTaskPayload } from './inference';
+import { shouldRunSecondaryAsr, type InferenceClient, type InferenceTaskPayload } from './inference';
 import { maxAudioBytes, NativeBridge, TaskAudio } from './processes';
 import { joinTranscript, joinTranscriptDelta } from './prompts';
-import { Action, ASRResult, Settings } from './shared';
+import { Action, ASRResult, SECONDARY_ASR_MODEL, Settings } from './shared';
 
 export interface FinishedRecording {
   path?: string;
@@ -45,6 +45,7 @@ export class DictationSession {
   private segmentChain?: Promise<void>;
   private emittedSegments = 0;
   private streamEngine = '';
+  private streamLanguages = new Set<string>();
   private streamLanguage: string | null = null;
   private streamLanguageSource?: ASRResult['language_source'];
   private streamError?: string;
@@ -89,10 +90,12 @@ export class DictationSession {
   }
 
   async start(writeToFocus: boolean): Promise<void> {
+    const taskPayload = this.host.payload(this.operation);
     const livePreview = Boolean(
       this.inference.startAsrStream
       && this.inference.feedAsrStreamChunk
-      && this.host.payload(this.operation).online.asr === undefined
+      && taskPayload.online.asr === undefined
+      && taskPayload.acpm.asrModel !== SECONDARY_ASR_MODEL
       && writeToFocus,
     );
     await this.native.call('record.start', {
@@ -343,14 +346,26 @@ export class DictationSession {
       throw new Error('录音太短，请再说一句。');
     }
 
-    // If full-clip transcription is still needed and WAV was skipped in record.finish, fetch on demand.
-    if (!this.pretranscribed && !this.audio) {
-      const fetched = await this.native.call('audio.fetch', { taskId: this.taskId });
-      if (!this.host.isValid()) return;
-      if (typeof fetched.audioBase64 !== 'string') {
-        throw new Error('缺少录音文件。');
+    const needsSecondaryAudio = Boolean(
+      this.pretranscribed
+      && !this.audio
+      && shouldRunSecondaryAsr(this.host.payload(this.operation), this.asrResults),
+    );
+
+    // If full-clip transcription or secondary ASR review is needed and WAV was skipped in record.finish, fetch on demand.
+    if ((!this.pretranscribed || needsSecondaryAudio) && !this.audio) {
+      try {
+        const fetched = await this.native.call('audio.fetch', { taskId: this.taskId });
+        if (!this.host.isValid()) return;
+        if (typeof fetched.audioBase64 === 'string') {
+          this.audio = this.decodeWavBase64(fetched.audioBase64);
+        } else if (!this.pretranscribed) {
+          throw new Error('缺少录音文件。');
+        }
+      } catch (error) {
+        if (!this.host.isValid()) return;
+        if (!this.pretranscribed) throw error;
       }
-      this.audio = this.decodeWavBase64(fetched.audioBase64);
     }
   }
 
@@ -394,10 +409,11 @@ export class DictationSession {
     const delta = joinTranscriptDelta(this.original, seg.text);
     this.original = joinTranscript(this.original, seg.text);
     this.streamEngine = seg.engine;
-    if (seg.language) {
-      this.streamLanguage = seg.language;
-      this.streamLanguageSource = seg.languageSource;
+    if (seg.language && seg.languageSource === 'detected') {
+      this.streamLanguages.add(seg.language);
     }
+    this.streamLanguage = this.streamLanguages.size === 1 ? [...this.streamLanguages][0] : null;
+    this.streamLanguageSource = this.streamLanguage ? 'detected' : 'unknown';
     this.asrResults = [{
       engine_name: this.streamEngine || this.settings.acpm.asrModel,
       transcript: this.original,

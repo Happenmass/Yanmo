@@ -19,6 +19,7 @@ function OverlayContent({ state }: { state: OverlayWindowState }) {
   const names: Record<string, string> = {
     preparing: '准备中…',
     transcribing: '识别中…',
+    reviewing: '中英复核…',
     polishing: '整理中…',
     translating: '翻译中…',
     inserting: '写入中…',

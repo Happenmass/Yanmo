@@ -47,6 +47,7 @@ function AcpmSection({ state }: { state: MainWindowState }) {
       <div className="model-check">
         <Dot ready={acpm.connected}>AcpmRuntime · {acpm.connected ? (saved.mode === 'remote' ? '已连接（远程）' : '已连接（本机）') : '未连接'}</Dot>
         <Dot ready={acpm.asrReady}>语音模型{acpm.asrReady ? '就绪' : '未安装'}</Dot>
+        <Dot ready={acpm.secondaryAsrReady}>中英复核{acpm.secondaryAsrReady ? '就绪' : '未安装'}</Dot>
         <Dot ready={acpm.textReady}>文字模型{acpm.textReady ? '就绪' : '未安装'}</Dot>
         <button className="button compact" disabled={state.checking} onClick={() => void api('check')}>{state.checking ? '正在检查…' : '重新检测'}</button>
       </div>
@@ -221,7 +222,7 @@ export function Preferences({ state }: { state: MainWindowState }) {
         <AcpmSection state={state} />
         <SyncSection state={state} />
         <PreferenceSection title="API 服务">
-          <p className="fine-print">可按需为语音识别或文字处理单独切换为兼容 OpenAI 的在线 API；未启用时默认使用 AcpmRuntime。文字请求可包含转写和已启用的光标上下文。语音写入后 10 秒内按 Enter，当前输入框的可读正文可能与上一段口述一起交给同一文字服务提取词条。只有启用在线语音识别时才会发送音频和热词。API Key 加密保存。</p>
+          <p className="fine-print">可按需为语音识别或文字处理单独切换为兼容 OpenAI 的在线 API；未启用时默认使用 AcpmRuntime。文字请求可包含转写和已启用的光标上下文。语音写入后 25 秒内按 Enter（或 Command + Enter），当前输入框的可读正文可能与上一段口述一起交给同一文字服务提取词条。只有启用在线语音识别时才会发送音频和热词。API Key 加密保存。</p>
           {(Object.keys(CAPABILITIES) as Capability[]).map(capability => <OnlineSetting key={capability} capability={capability} state={state} />)}
         </PreferenceSection>
         <PreferenceSection title="文字与隐私">

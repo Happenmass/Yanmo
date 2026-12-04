@@ -1,13 +1,14 @@
 # 双路识别与正文生成
 
-更新：2026-11-30。桌面默认通过 AcpmRuntime 运行语音识别和文字处理（`yanmo-correct-4b-cot` 现对应 `style-v12` 8-bit MLX，[Hugging Face](https://huggingface.co/Happenmasss/yanmo-correct-4b-cot-mlx-8bit) · [ModelScope](https://modelscope.cn/models/Happenmass/yanmo-correct-4b-cot-mlx-8bit)），权重复用用户级全局缓存。用户也可以为各能力启用对应的在线 API。
+更新：2026-12-04。桌面默认通过 AcpmRuntime 运行语音识别和文字处理（`yanmo-correct-4b-cot` 现对应 `style-v12` 8-bit MLX，[Hugging Face](https://huggingface.co/Happenmasss/yanmo-correct-4b-cot-mlx-8bit) · [ModelScope](https://modelscope.cn/models/Happenmass/yanmo-correct-4b-cot-mlx-8bit)），权重复用用户级全局缓存。用户也可以为各能力启用对应的在线 API。
 
 ## 流程
 
-1. 常规本地听写使用选定的 Qwen3-ASR 规格，返回原始转写及实际检测到的语言。
-2. 对已有多个识别结果的文稿，重新整理时保留各路候选。历史双路记录包含同段音频的 Qwen3-ASR 与 SenseVoice Small 转写。
-3. 文字模型根据完整候选和已开启的输入框上下文生成正文。两路地位相同，任一路均可纠正另一路，包括数字。词库热词交给语音识别。
-4. 保存正文与原始识别对照；口述任务向写入时的当前焦点粘贴一次，导入音频只生成文稿。
+1. 常规本地听写使用选定的 Qwen3-ASR 规格（或流式预览定稿），返回原始转写及实际检测到的语言；词库热词仅交给首路语音识别。
+2. 当需要生成正文或口述译文、主路为本地 AcpmRuntime 识别（非 `sensevoice-small`）、检测语言为中文或英文，且 AcpmRuntime 已安装非流式 CPU ONNX `sensevoice-small` 时，自动按 `zh`/`en`（`vad_filter=true`、不传热词和光标上下文）追加第二路 `SenseVoice Small` 复核候选；其他语种、未知语种或未安装时跳过。
+3. 对已有多个识别结果的文稿，重新整理时保留各路候选。
+4. 文字模型根据完整候选和已开启的输入框上下文生成正文。两路地位相同，任一路均可纠正另一路，包括数字。
+5. 保存正文与原始识别对照；口述任务向写入时的当前焦点粘贴一次，导入音频只生成文稿。
 
 ## 自然整理提示词与输入
 

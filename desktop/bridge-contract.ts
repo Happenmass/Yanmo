@@ -66,8 +66,11 @@ export interface BridgeCommandMap {
     result: BridgeRecordFinishResult;
   };
   'record.cancel': { args: Record<string, never>; result: { ok?: boolean } | undefined };
+  /** Reads stashed `lastRecording` WAV without clearing it (used for fallback transcription or secondary ASR). */
   'audio.fetch': { args: { taskId: string }; result: { audioBase64?: string } };
+  /** Clears stashed `lastRecording` for `taskId`. */
   'audio.release': { args: { taskId: string }; result: { ok?: boolean } | undefined };
+  /** Encodes and clears stashed `lastRecording` for `taskId`, or encodes from `path`/`audioBase64`. */
   'audio.archive': {
     args: { taskId?: string; path?: string; audioBase64?: string };
     result: { audioBase64?: string };

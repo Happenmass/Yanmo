@@ -35,6 +35,7 @@ class MockInference implements InferenceClient {
   resetAsrStream?: InferenceClient['resetAsrStream'];
   finishAsrStream?: InferenceClient['finishAsrStream'];
   closeAsrStream?: InferenceClient['closeAsrStream'];
+  prefillPolish?: InferenceClient['prefillPolish'];
   requests: InferenceTaskPayload[] = [];
   prewarms: string[] = [];
   correctionRequests: { original: string; corrected: string; model: string; acpmToken: string }[] = [];
@@ -47,12 +48,13 @@ class MockInference implements InferenceClient {
       { id: 'speech-vad-pyannote', capability: 'vad', displayName: 'VAD', installed: true, state: 'WARM' },
     ],
     asrReady: true,
+    secondaryAsrReady: false,
     textReady: true,
     vadReady: true,
   };
 
   async checkStatus() { return structuredClone(this.statusResult); }
-  async prewarm(_settings: any, _secrets: OnlineSecrets, action: string) { this.prewarms.push(action); }
+  async prewarm(_settings: any, _secrets: OnlineSecrets, action: string, _options?: { skipAsr?: boolean; includeSecondaryAsr?: boolean }) { this.prewarms.push(action); }
   async extractCorrectionTerms(original: string, corrected: string, settings: any, secrets: OnlineSecrets) {
     const model = settings.online.text.enabled ? settings.online.text.model : settings.acpm.textModel;
     this.correctionRequests.push({ original, corrected, model, acpmToken: secrets.acpmToken });
@@ -1730,5 +1732,333 @@ test('preparing/划词翻译期间 flush 当前选中文稿草稿不丢失，手
     assert.equal(controller.state.draft, '重整完成丙');
   } finally {
     await close();
+  }
+});
+
+test('写入粘贴先于截屏完成执行，且截屏完成后仍随文稿一起落库', async () => {
+  const value = fixture();
+  value.inference.mode = 'acpm';
+  const { controller, native } = value;
+  let releaseScreenshot!: () => void;
+  let screenshotDone = false;
+  let insertedBeforeScreenshot = false;
+  controller.captureRecordingScreenshot = async () => {
+    await new Promise<void>(resolve => { releaseScreenshot = resolve; });
+    screenshotDone = true;
+    return Buffer.from('delayed-avif');
+  };
+  const baseCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'insert') {
+      insertedBeforeScreenshot = !screenshotDone;
+      releaseScreenshot();
+    }
+    return baseCall(command, args);
+  };
+  try {
+    await controller.updateSettings({ saveRecordingScreenshot: true, keepHistory: true });
+    await controller.perform('dictation', {});
+    await new Promise(resolve => setTimeout(resolve, 380));
+    await controller.finishRecording();
+    assert.equal(insertedBeforeScreenshot, true);
+    const db = new DatabaseSync(controller.store.dbPath, { readOnly: true });
+    try {
+      const row = db.prepare('SELECT screenshot_image, delivery_note FROM manuscripts').get();
+      assert.deepEqual(Buffer.from(row!.screenshot_image as Uint8Array), Buffer.from('delayed-avif'));
+      assert.match(String(row!.delivery_note), /粘贴/);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await value.close();
+  }
+});
+
+test('文稿页手改正文经防抖合并后只触发一次提词并归入全局词库，删除文稿或无实质修改时不触发', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'yanmo-manuscript-learn-'));
+  const native = new Native();
+  const inference = new MockInference();
+  const settings = defaultSettings();
+  const controller = new Controller(new LibraryStore(directory, settings), native as unknown as NativeBridge, inference, { manuscriptEditDebounceMs: 25 });
+  controller.state.acpm = structuredClone(inference.statusResult);
+  controller.state.runtime.capabilities = { asr: 'acpm', text: 'acpm' };
+  controller.state.runtime.status = 'ready';
+  try {
+    controller.saveTerm({ term: '已有词', hint: '', aliases: [] });
+    controller.store.library.manuscripts.push(
+      {
+        id: 'ms-learn-1',
+        date: 100,
+        original: '联系沈言和陈默',
+        text: '联系沈言。',
+        seconds: 2,
+        application: '微信',
+        polished: true,
+      },
+      {
+        id: 'ms-learn-2',
+        date: 90,
+        original: '明天开会',
+        text: '明天开会。',
+        seconds: 2,
+        application: '备忘录',
+        polished: true,
+      },
+    );
+    controller.store.persist();
+    controller.reloadLibraryFromStore();
+    controller.select('ms-learn-1');
+
+    // 连续编辑同一文稿，只应按首次修改前的基线合并提取一次
+    controller.updateDraft('ms-learn-1', '联系沈砚');
+    controller.updateDraft('ms-learn-1', '联系沈砚。');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(inference.correctionRequests.length, 1);
+    assert.deepEqual(inference.correctionRequests[0], {
+      original: '联系沈言。',
+      corrected: '联系沈砚。',
+      model: 'yanmo-correct-4b-cot',
+      acpmToken: '',
+    });
+    const learned = controller.state.library.lexicon.find(item => item.term === '沈砚');
+    assert.ok(learned);
+    assert.equal(learned?.group, 'global');
+    assert.deepEqual(controller.state.learnedTerms, ['沈砚']);
+    controller.undoLearnedTerms();
+    assert.equal(controller.state.library.lexicon.some(item => item.term === '沈砚'), false);
+
+    // 仅删标点或编辑后立刻删除文稿时，均不触发提词
+    controller.select('ms-learn-2');
+    controller.updateDraft('ms-learn-2', '明天开会');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(inference.correctionRequests.length, 1);
+
+    controller.updateDraft('ms-learn-2', '明天和沈砚开会。');
+    controller.deleteManuscript('ms-learn-2');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(inference.correctionRequests.length, 1);
+  } finally {
+    await controller.shutdown();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Controller 录音期间触发 polish prefill 并在 finishRecording 时立即中止未完成 prefill', async () => {
+  const { controller, inference, close } = fixture(false, true);
+  let prefillSignal: AbortSignal | undefined;
+  let prefillCalled = 0;
+  let prewarmOpts: { skipAsr?: boolean } | undefined;
+  inference.prewarm = async (_settings: any, _secrets: any, action: string, opts?: { skipAsr?: boolean }) => {
+    inference.prewarms.push(action);
+    prewarmOpts = opts;
+  };
+  inference.startAsrStream = async () => ({ sessionId: 'sess-pf', model: 'qwen3-asr-1.7b' });
+  inference.feedAsrStreamChunk = async () => ({ confirmedText: '测试', provisionalText: '' });
+  inference.finishAsrStream = async () => ({ text: '测试完成', engine: 'qwen3-asr-1.7b', language: 'Chinese', languageSource: 'detected' });
+  inference.prefillPolish = async (_payload, signal) => {
+    prefillCalled += 1;
+    prefillSignal = signal;
+    return 'yanmo-polish-live';
+  };
+
+  try {
+    controller.state.runtime.capabilities.asr = 'acpm';
+    controller.state.runtime.capabilities.text = 'acpm';
+    await controller.perform('dictation', { name: 'Notes', before: '已有前文' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(prefillCalled, 1);
+    assert.equal(prewarmOpts?.skipAsr, true);
+    assert.equal(prefillSignal?.aborted, false);
+    await controller.finishRecording();
+    assert.equal(prefillSignal?.aborted, true);
+  } finally {
+    await close();
+  }
+});
+
+test('流式听写启用 SenseVoice 时按需 audio.fetch 复核、保存双路候选并保持归档释放', async () => {
+  const wav = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), Buffer.alloc(24, 1)]);
+  const flac = Buffer.from('fLaC\x00streamed-sv');
+  const dir = mkdtempSync(join(tmpdir(), 'yanmo-stream-sv-'));
+  let installedSecondary = true;
+  let streamLang = 'Chinese';
+  let segmentLangs: string[] = ['Chinese'];
+  const seenUrls: string[] = [];
+  let lastPolishBody: Record<string, unknown> | undefined;
+
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      seenUrls.push(req.url!);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/v1/models') {
+        res.end(JSON.stringify({
+          models: [
+            { id: 'qwen3-asr-1.7b', capability: 'asr', display_name: 'Qwen3-ASR 1.7B', installed: true, state: 'WARM' },
+            { id: 'sensevoice-small', capability: 'asr', display_name: 'SenseVoice Small (CPU)', installed: installedSecondary, state: 'STOPPED' },
+            { id: 'yanmo-correct-4b-cot', capability: 'llm', display_name: 'Yanmo 4B', installed: true, state: 'WARM' },
+            { id: 'speech-vad-pyannote', capability: 'vad', display_name: 'VAD', installed: true, state: 'WARM' },
+          ],
+        }));
+      } else if (req.url === '/v1/models/prewarm') {
+        res.end(JSON.stringify({ models: [] }));
+      } else if (req.url === '/v1/audio/transcriptions/stream/start') {
+        res.end(JSON.stringify({ session_id: 'sv-sess', model: 'qwen3-asr-1.7b', sample_rate: 16000 }));
+      } else if (req.url === '/v1/audio/transcriptions/stream/reset') {
+        res.end(JSON.stringify({ session_id: 'sv-sess', status: 'ok' }));
+      } else if (req.url === '/v1/audio/transcriptions/stream/finish') {
+        const lang = segmentLangs.shift() ?? streamLang;
+        res.end(JSON.stringify({ session_id: 'sv-sess', text: '预算三千五百元', language: lang, decode_ms: 10 }));
+      } else if (req.url === '/v1/audio/transcriptions') {
+        res.end(JSON.stringify({ text: '预算3500元', language: 'zh', duration_ms: 1200 }));
+      } else if (req.url === '/v1/chat/completions') {
+        lastPolishBody = JSON.parse(body);
+        res.end(JSON.stringify({
+          choices: [{ message: { content: '预算3500元' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+        }));
+      } else {
+        res.end(JSON.stringify({ ok: true }));
+      }
+    });
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const native = new Native();
+  const origCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'record.finish') {
+      native.calls.push(command);
+      native.arguments.push({ command, args });
+      return { seconds: 1.5, emittedSegments: 0, tailPreviewPcm16Base64: Buffer.from([1, 2, 3, 4]).toString('base64') };
+    }
+    if (command === 'audio.fetch') {
+      native.calls.push(command);
+      native.arguments.push({ command, args });
+      return { audioBase64: wav.toString('base64') };
+    }
+    if (command === 'audio.archive') {
+      native.calls.push(command);
+      native.arguments.push({ command, args });
+      return { audioBase64: flac.toString('base64') };
+    }
+    if (command === 'audio.release') {
+      native.calls.push(command);
+      native.arguments.push({ command, args });
+      return { ok: true };
+    }
+    if (command === 'insert') return { delivery: 'confirmed', name: 'Notes', appKey: 'com.apple.Notes' };
+    return origCall(command, args);
+  };
+
+  const settings = defaultSettings();
+  settings.acpm = { ...settings.acpm, mode: 'remote', remoteBaseURL: `http://127.0.0.1:${port}` };
+  const store = new LibraryStore(dir, settings);
+  const inference = new InferenceService({
+    promptsDir: resolve(__dirname, '../../engine'),
+    archiveAudio: async () => flac,
+  });
+  const origPrewarm = inference.prewarm.bind(inference);
+  let lastPrewarmOptions: { skipAsr?: boolean; includeSecondaryAsr?: boolean } | undefined;
+  inference.prewarm = async (s, sec, act, opts) => {
+    lastPrewarmOptions = opts;
+    return origPrewarm(s, sec, act, opts);
+  };
+  const controller = new Controller(store, native as unknown as NativeBridge, inference);
+  controller.setAcpmToken('tok');
+
+  try {
+    await controller.checkModels();
+    assert.equal(controller.state.acpm.secondaryAsrReady, true);
+
+    // Case 1: Chinese stream + secondaryAsrReady -> audio.fetch, reviewing stage, 2 asrResults saved, audio archived
+    const stages: string[] = [];
+    controller.on('state', state => {
+      if (stages.at(-1) !== state.stage) stages.push(state.stage);
+    });
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const t1 = String(native.arguments.filter(e => e.command === 'record.start').at(-1)?.args.taskId);
+    native.emit('audioPreviewChunk', { taskId: t1, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    await controller.finishRecording();
+
+    assert.equal(lastPrewarmOptions?.includeSecondaryAsr, true);
+    assert.ok(stages.includes('reviewing'));
+    const reviewingIdx = stages.indexOf('reviewing');
+    const polishingIdx = stages.indexOf('polishing');
+    assert.ok(reviewingIdx >= 0 && polishingIdx > reviewingIdx, `expected reviewing before polishing, got: ${stages.join(' -> ')}`);
+    assert.equal(stages.some((stage, i) => i > 0 && stages[i - 1] === 'polishing' && stage === 'reviewing'), false);
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 1);
+    assert.equal(native.calls.filter(c => c === 'audio.release').length, 1);
+    assert.equal(seenUrls.includes('/v1/audio/transcriptions'), true);
+    const saved = controller.state.library.manuscripts[0];
+    assert.equal(saved.asrResults?.length, 2);
+    assert.equal(saved.asrResults?.[1].engine_name, 'SenseVoice Small');
+    assert.equal(saved.hasAudio, true);
+    const polishUser = JSON.parse((lastPolishBody!.messages as { content: string }[])[1].content);
+    assert.equal(polishUser.ASR_RESULTS.length, 2);
+
+    // Case 2: Multi-segment consistent Chinese -> runs audio.fetch
+    segmentLangs = ['Chinese', 'Chinese'];
+    seenUrls.length = 0;
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const t2 = String(native.arguments.filter(e => e.command === 'record.start').at(-1)?.args.taskId);
+    native.emit('audioSegment', { taskId: t2, index: 0, audioBase64: wav.toString('base64'), tailPreviewPcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    await controller.finishRecording();
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 2);
+    assert.equal(seenUrls.includes('/v1/audio/transcriptions'), true);
+
+    // Case 3: Multi-segment mixed Chinese + Japanese -> resets to unknown, skips audio.fetch & secondary ASR
+    segmentLangs = ['Chinese', 'Japanese'];
+    seenUrls.length = 0;
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const t3 = String(native.arguments.filter(e => e.command === 'record.start').at(-1)?.args.taskId);
+    native.emit('audioSegment', { taskId: t3, index: 0, audioBase64: wav.toString('base64'), tailPreviewPcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    await controller.finishRecording();
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 2);
+    assert.equal(seenUrls.includes('/v1/audio/transcriptions'), false);
+
+    // Case 4: Japanese single segment -> skips audio.fetch
+    segmentLangs = ['Japanese'];
+    seenUrls.length = 0;
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const t4 = String(native.arguments.filter(e => e.command === 'record.start').at(-1)?.args.taskId);
+    native.emit('audioPreviewChunk', { taskId: t4, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    await controller.finishRecording();
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 2);
+
+    // Case 5: polishEnabled=false -> skips audio.fetch
+    segmentLangs = ['Chinese'];
+    await controller.updateSettings({ polishEnabled: false });
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const t5 = String(native.arguments.filter(e => e.command === 'record.start').at(-1)?.args.taskId);
+    native.emit('audioPreviewChunk', { taskId: t5, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    await controller.finishRecording();
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 2);
+
+    // Case 6: secondaryAsrReady=false -> skips audio.fetch
+    await controller.updateSettings({ polishEnabled: true });
+    installedSecondary = false;
+    await controller.checkModels();
+    assert.equal(controller.state.acpm.secondaryAsrReady, false);
+    segmentLangs = ['Chinese'];
+    await controller.perform('dictation', { name: 'Notes', category: 'document' });
+    const t6 = String(native.arguments.filter(e => e.command === 'record.start').at(-1)?.args.taskId);
+    native.emit('audioPreviewChunk', { taskId: t6, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+    await controller.finishRecording();
+    assert.equal(native.calls.filter(c => c === 'audio.fetch').length, 2);
+  } finally {
+    await controller.shutdown();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

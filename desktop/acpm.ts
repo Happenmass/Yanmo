@@ -12,6 +12,7 @@ import {
   type AcpmAsrStreamStartResponse,
   type AcpmAsrStreamStatusResponse,
   type AcpmChatCompletionResponse,
+  type AcpmChatPrefillResponse,
   type AcpmClientOptions,
   type AcpmCreatePairingSessionRequest,
   type AcpmCreatePairingSessionResponse,
@@ -179,10 +180,25 @@ export class AcpmClient {
       maxTokens?: number;
       separateReasoning?: boolean;
       promptCacheKey?: string;
+      enableThinking?: boolean;
     },
     priority: AcpmPriority = 'interactive',
     signal?: AbortSignal,
   ): Promise<AcpmChatCompletionResponse> {
     return this.inference.chatCompletions(payload, priority, signal);
+  }
+
+  prefillChat(
+    payload: {
+      model: string;
+      messages: { role: string; content: string }[];
+      promptCacheKey: string;
+      baseCacheKey?: string;
+      enableThinking?: boolean;
+    },
+    priority: AcpmPriority = 'normal',
+    signal?: AbortSignal,
+  ): Promise<AcpmChatPrefillResponse> {
+    return this.inference.prefillChat(payload, priority, signal);
   }
 }

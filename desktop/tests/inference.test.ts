@@ -169,11 +169,15 @@ test('InferenceService 调度 AcpmRuntime VAD / ASR / LLM、记录用量与归�
       Buffer.from('RIFF_WAV_AUDIO'),
       event => events.push(event),
     );
-    assert.deepEqual(events.map(e => e.event), ['stage', 'transcript', 'audio', 'stage', 'result']);
-    assert.equal(events[1].asr_results?.[0].language, 'Chinese');
-    assert.equal(events[2].audio_data, Buffer.from('fLaC_SYNTHETIC').toString('base64'));
-    assert.equal(events[4].text, '今天下午三点开会');
-    assert.equal(events[4].processed, true);
+    assert.deepEqual(events.filter(e => e.event !== 'audio').map(e => e.event), ['stage', 'transcript', 'stage', 'result']);
+    const audioIdx = events.findIndex(e => e.event === 'audio');
+    const transcriptIdx = events.findIndex(e => e.event === 'transcript');
+    const resultIdx = events.findIndex(e => e.event === 'result');
+    assert.ok(audioIdx > transcriptIdx && audioIdx < resultIdx);
+    assert.equal(events[transcriptIdx].asr_results?.[0].language, 'Chinese');
+    assert.equal(events[audioIdx].audio_data, Buffer.from('fLaC_SYNTHETIC').toString('base64'));
+    assert.equal(events[resultIdx].text, '今天下午三点开会');
+    assert.equal(events[resultIdx].processed, true);
 
     // 3. VAD empty segments skips ASR
     vadSegments = [];
@@ -620,5 +624,380 @@ test('InferenceService 按应用自动切换默认风格且本地/在线模型�
     assert.equal(acpmPayloads[1]!.INSTRUCTION, DOC_POLISH_INSTRUCTION);
   } finally {
     server.close();
+  }
+});
+
+test('InferenceService 并发执行音频归档与文字润色，不等待 FLAC 完成即发起 LLM 请求', async () => {
+  let releaseArchive!: () => void;
+  let archiveSettled = false;
+  let chatCalledBeforeArchive = false;
+
+  const service = new InferenceService({
+    promptsDir,
+    archiveAudio: async () => {
+      await new Promise<void>(resolve => { releaseArchive = resolve; });
+      archiveSettled = true;
+      return Buffer.from('fLaC_DELAYED');
+    },
+    fetchImpl: (async (url) => {
+      const u = String(url);
+      if (u.endsWith('/audio/transcriptions')) {
+        return new Response(JSON.stringify({ text: '并发测试原文' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.endsWith('/chat/completions')) {
+        chatCalledBeforeArchive = !archiveSettled;
+        releaseArchive();
+        return new Response(JSON.stringify({
+          choices: [{ index: 0, message: { content: '并发测试正文' }, finish_reason: 'stop' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    }) as typeof fetch,
+  });
+
+  const events: TaskEvent[] = [];
+  await service.run(
+    baseRequest({
+      archive_audio: true,
+      acpmTextReady: false,
+      online: {
+        asr: { base_url: 'https://api.example.com/v1', model: 'whisper-1', api_key: 'sk' },
+        text: { base_url: 'https://api.example.com/v1', model: 'deepseek-chat', api_key: 'sk' },
+      },
+    }),
+    Buffer.from('RIFF_WAV'),
+    e => events.push(e),
+  );
+  assert.equal(chatCalledBeforeArchive, true);
+  assert.equal(events.find(e => e.event === 'audio')?.audio_data, Buffer.from('fLaC_DELAYED').toString('base64'));
+  assert.equal(events.at(-1)?.text, '并发测试正文');
+});
+
+test('InferenceService prefillPolish 命中后使用 yanmo-polish-live，前缀变化时安全回退 yanmo-polish，且透传 enable_thinking', async () => {
+  const seenPrefills: Record<string, unknown>[] = [];
+  const seenChatBodies: Record<string, unknown>[] = [];
+  const service = new InferenceService({
+    promptsDir,
+    fetchImpl: (async (url, init) => {
+      const u = String(url);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (u.endsWith('/v1/chat/prefill')) {
+        seenPrefills.push(body);
+        return new Response(JSON.stringify({
+          model: 'yanmo-correct-4b-cot',
+          prefix_tokens: 1050,
+          kv_cache_hit: true,
+          prefill_ms: 82.5,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.endsWith('/v1/chat/completions')) {
+        seenChatBodies.push(body);
+        return new Response(JSON.stringify({
+          choices: [{ index: 0, message: { role: 'assistant', content: '润色输出' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1080, completion_tokens: 18, total_tokens: 1098 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    }) as typeof fetch,
+  });
+
+  const acpm = { mode: 'remote' as const, remoteBaseURL: 'http://127.0.0.1:18799', asrModel: 'qwen3-asr-1.7b', textModel: 'yanmo-correct-4b-cot', vadEnabled: false };
+  const req1 = baseRequest({
+    task_id: 'task-pf-1',
+    acpm,
+    acpmToken: 'tok',
+    acpmTextReady: true,
+    pretranscribed: true,
+    text: '语音测试一下',
+    asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: '语音测试一下', language: 'Chinese', language_source: 'detected' }],
+    context: { application: 'Notes', category: 'general', lexicon: [], before: '上下文A', after: '' },
+  });
+
+  assert.equal(await service.prefillPolish(req1), 'yanmo-polish-live');
+  assert.equal(seenPrefills.length, 1);
+  assert.equal(seenPrefills[0].prompt_cache_key, 'yanmo-polish-live');
+  assert.equal(seenPrefills[0].base_cache_key, 'yanmo-polish');
+  assert.equal(seenPrefills[0].enable_thinking, true);
+
+  await service.run(req1, undefined, () => {});
+  assert.equal(seenChatBodies.at(-1)?.prompt_cache_key, 'yanmo-polish-live');
+
+  // When context changes after prefill, run() must safely fall back to 'yanmo-polish'.
+  const req2 = baseRequest({ ...req1, task_id: 'task-pf-2' });
+  assert.equal(await service.prefillPolish(req2), 'yanmo-polish-live');
+  await service.run({ ...req2, context: { ...req2.context, before: '上下文已改变' } }, undefined, () => {});
+  assert.equal(seenChatBodies.at(-1)?.prompt_cache_key, 'yanmo-polish');
+
+  // AcpmInferenceClient forwards explicit enableThinking when supplied.
+  const client = new (await import('../acpm-inference')).AcpmInferenceClient({
+    mode: 'remote',
+    remoteBaseURL: 'http://127.0.0.1:18799',
+    remoteToken: 'tok',
+    fetchImpl: (async (url, init) => {
+      seenChatBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(JSON.stringify({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch,
+  });
+  await client.chatCompletions({
+    model: 'yanmo-correct-4b-cot',
+    messages: [{ role: 'user', content: 'hi' }],
+    enableThinking: false,
+  });
+  assert.equal(seenChatBodies.at(-1)?.enable_thinking, false);
+});
+
+test('InferenceService checkStatus 与 prewarm 正确处理 sensevoice-small 状态与预热条件', async () => {
+  let installed = true;
+  const prewarmCalls: { models: string[]; prompt_cache_keys?: string[] }[] = [];
+  const service = new InferenceService({
+    promptsDir,
+    fetchImpl: (async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/v1/models')) {
+        return new Response(JSON.stringify({
+          models: [
+            { id: 'qwen3-asr-1.7b', capability: 'asr', display_name: 'Qwen3-ASR 1.7B', installed: true, state: 'WARM' },
+            { id: 'sensevoice-small', capability: 'asr', display_name: 'SenseVoice Small (CPU)', installed, state: 'STOPPED' },
+            { id: 'yanmo-correct-4b-cot', capability: 'llm', display_name: 'Yanmo 4B', installed: true, state: 'WARM' },
+            { id: 'speech-vad-pyannote', capability: 'vad', display_name: 'VAD', installed: true, state: 'WARM' },
+          ],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.endsWith('/v1/models/prewarm')) {
+        prewarmCalls.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(JSON.stringify({ models: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    }) as typeof fetch,
+  });
+
+  const settings = defaultSettings();
+  settings.acpm = { ...settings.acpm, mode: 'remote', remoteBaseURL: 'http://127.0.0.1:18799' };
+  const secrets = { online: {}, acpmToken: 'tok' };
+
+  const statusReady = await service.checkStatus(settings, secrets);
+  assert.equal(statusReady.secondaryAsrReady, true);
+
+  installed = false;
+  const statusMissing = await service.checkStatus(settings, secrets);
+  assert.equal(statusMissing.secondaryAsrReady, false);
+
+  await service.prewarm(settings, secrets, 'dictation', { skipAsr: true, includeSecondaryAsr: true });
+  assert.deepEqual(prewarmCalls.at(-1)?.models, ['yanmo-correct-4b-cot', 'sensevoice-small']);
+
+  await service.prewarm(settings, secrets, 'voiceTranslation', { includeSecondaryAsr: true });
+  assert.deepEqual(prewarmCalls.at(-1)?.models, ['yanmo-correct-4b-cot', 'qwen3-asr-1.7b', 'sensevoice-small']);
+
+  const noPolish = { ...settings, polishEnabled: false };
+  await service.prewarm(noPolish, secrets, 'dictation', { includeSecondaryAsr: true });
+  assert.deepEqual(prewarmCalls.at(-1)?.models, ['qwen3-asr-1.7b']);
+
+  const onlineAsr = { ...settings, online: { ...settings.online, asr: { enabled: true, baseURL: 'https://api.example.com/v1', model: 'whisper-1' } } };
+  await service.prewarm(onlineAsr, secrets, 'dictation', { includeSecondaryAsr: true });
+  assert.deepEqual(prewarmCalls.at(-1)?.models, ['yanmo-correct-4b-cot']);
+
+  const sensePrimary = { ...settings, acpm: { ...settings.acpm, asrModel: 'sensevoice-small' } };
+  await service.prewarm(sensePrimary, secrets, 'dictation', { includeSecondaryAsr: true });
+  assert.deepEqual(prewarmCalls.at(-1)?.models, ['yanmo-correct-4b-cot', 'sensevoice-small']);
+
+  await service.prewarm(settings, secrets, 'selectionTranslation', { includeSecondaryAsr: true });
+  assert.deepEqual(prewarmCalls.at(-1)?.models, ['yanmo-correct-4b-cot']);
+});
+
+test('InferenceService 中英文听写与口述翻译自动运行 SenseVoice 第二路复核并保持 prefill KV 缓存命中', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yanmo-secondary-'));
+  const diagDir = join(dir, 'diag');
+  try {
+    let primaryLang = 'zh';
+    let primaryText = 'SECRET_PRIMARY 预算三千五百元';
+    let secondaryText = 'SECRET_SECONDARY 预算3500元';
+    let secondaryStatus = 200;
+    let cancelAfterSecondaryStart: (() => void) | undefined;
+    const asrCalls: FormData[] = [];
+    const chatBodies: Record<string, unknown>[] = [];
+
+    const service = new InferenceService({
+      promptsDir,
+      diagnosticsDir: diagDir,
+      fetchImpl: (async (url, init) => {
+        const u = String(url);
+        if (u.endsWith('/v1/chat/prefill')) {
+          return new Response(JSON.stringify({
+            model: 'yanmo-correct-4b-cot',
+            prefix_tokens: 900,
+            kv_cache_hit: true,
+            prefill_ms: 40,
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (u.endsWith('/v1/audio/transcriptions')) {
+          const form = init?.body as FormData;
+          asrCalls.push(form);
+          const model = String(form.get('model'));
+          if (model === 'sensevoice-small') {
+            cancelAfterSecondaryStart?.();
+            if (secondaryStatus !== 200) {
+              return new Response(JSON.stringify({ error: { code: 'INFERENCE_FAILED', message: 'sv fail', request_id: 'sv1', stage: 'INFERENCE', detail: 'ERR', elapsed_ms: 5, retryable: false } }), {
+                status: secondaryStatus,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            return new Response(JSON.stringify({ text: secondaryText, language: String(form.get('language')), duration_ms: 1200 }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ text: primaryText, language: primaryLang, duration_ms: 1200 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (u.endsWith('/v1/chat/completions')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          chatBodies.push(body);
+          return new Response(JSON.stringify({
+            choices: [{ index: 0, message: { role: 'assistant', content: '预算3500元' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 100, completion_tokens: 12, total_tokens: 112 },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      }) as typeof fetch,
+    });
+
+    const acpm = { mode: 'remote' as const, remoteBaseURL: 'http://127.0.0.1:18799', asrModel: 'qwen3-asr-1.7b', textModel: 'yanmo-correct-4b-cot', vadEnabled: false };
+    const wav = Buffer.from('RIFF_WAV');
+
+    // 1. Chinese pretranscribed dictation with prefill -> reviewing -> SenseVoice zh -> yanmo-polish-live
+    const preReq = baseRequest({
+      task_id: 'sv-zh-prefill',
+      acpm,
+      acpmToken: 'tok',
+      acpmSecondaryAsrReady: true,
+      pretranscribed: true,
+      text: primaryText,
+      asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: primaryText, language: 'Chinese', language_source: 'detected' }],
+      asr_hotwords: ['言墨热词'],
+      context: { application: 'Notes', category: 'general', lexicon: [{ term: '言墨热词' }], before: '前文', after: '' },
+    });
+    assert.equal(await service.prefillPolish(preReq), 'yanmo-polish-live');
+    const zhEvents: TaskEvent[] = [];
+    await service.run(preReq, wav, e => zhEvents.push(e));
+    assert.deepEqual(zhEvents.map(e => e.event === 'stage' ? `stage:${e.stage}` : e.event), [
+      'transcript', 'stage:reviewing', 'transcript', 'stage:polishing', 'result',
+    ]);
+    const svForm = asrCalls.at(-1)!;
+    assert.equal(svForm.get('model'), 'sensevoice-small');
+    assert.equal(svForm.get('language'), 'zh');
+    assert.equal(svForm.get('vad_filter'), 'true');
+    assert.equal(svForm.get('prompt'), null);
+    const updatedTranscript = zhEvents.filter(e => e.event === 'transcript').at(-1)!;
+    assert.deepEqual(updatedTranscript.asr_results, [
+      { engine_name: 'qwen3-asr-1.7b', transcript: primaryText, language: 'Chinese', language_source: 'detected' },
+      { engine_name: 'SenseVoice Small', transcript: secondaryText, language: 'Chinese', language_source: 'forced' },
+    ]);
+    const polishBody = chatBodies.at(-1)!;
+    assert.equal(polishBody.prompt_cache_key, 'yanmo-polish-live');
+    const polishUser = JSON.parse((polishBody.messages as { content: string }[])[1].content);
+    assert.equal(polishUser.ASR_RESULTS.length, 2);
+    assert.equal(polishUser.ASR_RESULTS[1].engine_name, 'SenseVoice Small');
+
+    // 2. English full-clip voiceTranslation -> reviewing -> SenseVoice en -> translate payload has both candidates
+    primaryLang = 'en';
+    primaryText = 'Budget is 3500 yuan';
+    secondaryText = 'Budget is 3500 yuan.';
+    asrCalls.length = 0;
+    const enEvents: TaskEvent[] = [];
+    await service.run(baseRequest({
+      task_id: 'sv-en-vt',
+      operation: 'voiceTranslation',
+      target_language: 'zh-Hans',
+      acpm,
+      acpmToken: 'tok',
+      acpmSecondaryAsrReady: true,
+    }), wav, e => enEvents.push(e));
+    assert.deepEqual(enEvents.map(e => e.event === 'stage' ? `stage:${e.stage}` : e.event), [
+      'stage:transcribing', 'transcript', 'stage:reviewing', 'transcript', 'stage:translating', 'result',
+    ]);
+    assert.equal(asrCalls.length, 2);
+    assert.equal(asrCalls[1].get('model'), 'sensevoice-small');
+    assert.equal(asrCalls[1].get('language'), 'en');
+    const vtUser = JSON.parse((chatBodies.at(-1)!.messages as { content: string }[])[1].content);
+    assert.equal(vtUser.ASR_RESULTS.length, 2);
+
+    // 3. Skip cases: Japanese, unknown language, polish=false, no text capability, secondaryAsrReady=false, online.asr, primary=sensevoice-small
+    asrCalls.length = 0;
+    primaryLang = 'ja';
+    primaryText = '今日は会議があります';
+    await service.run(baseRequest({ task_id: 'skip-ja', acpm, acpmToken: 'tok', acpmSecondaryAsrReady: true }), wav, () => {});
+    assert.equal(asrCalls.length, 1);
+
+    asrCalls.length = 0;
+    primaryLang = 'auto';
+    primaryText = '未知语种';
+    await service.run(baseRequest({ task_id: 'skip-unknown', acpm, acpmToken: 'tok', acpmSecondaryAsrReady: true }), wav, () => {});
+    assert.equal(asrCalls.length, 1);
+
+    primaryLang = 'zh';
+    primaryText = '测试文本';
+    for (const [label, override] of [
+      ['no-polish', { polish: false }],
+      ['no-text', { acpmTextReady: false }],
+      ['not-ready', { acpmSecondaryAsrReady: false }],
+      ['primary-sv', { acpm: { ...acpm, asrModel: 'sensevoice-small' } }],
+    ] as [string, Partial<InferenceTaskPayload>][]) {
+      asrCalls.length = 0;
+      await service.run(baseRequest({ task_id: `skip-${label}`, acpm, acpmToken: 'tok', acpmSecondaryAsrReady: true, ...override }), wav, () => {});
+      assert.equal(asrCalls.length, 1, `should skip secondary ASR for ${label}`);
+    }
+
+    asrCalls.length = 0;
+    await service.run(baseRequest({
+      task_id: 'skip-online-asr',
+      acpm,
+      acpmToken: 'tok',
+      acpmSecondaryAsrReady: true,
+      online: { asr: { base_url: 'https://api.example.com/v1', model: 'whisper-1', api_key: 'sk' } },
+    }), wav, () => {});
+    assert.equal(asrCalls.length, 1);
+    assert.equal(asrCalls[0].get('model'), 'whisper-1');
+
+    // 4. Graceful fallback on HTTP 500 or empty secondary transcript + diagnostic privacy
+    primaryLang = 'zh';
+    primaryText = 'SECRET_PRIMARY 主路原文';
+    secondaryStatus = 500;
+    const errFallbackEvents: TaskEvent[] = [];
+    await service.run(baseRequest({ task_id: 'sv-err', acpm, acpmToken: 'tok', acpmSecondaryAsrReady: true }), wav, e => errFallbackEvents.push(e));
+    assert.equal(errFallbackEvents.at(-1)?.event, 'result');
+    assert.equal(errFallbackEvents.filter(e => e.event === 'transcript').length, 1);
+
+    secondaryStatus = 200;
+    secondaryText = '   ';
+    const emptyFallbackEvents: TaskEvent[] = [];
+    await service.run(baseRequest({ task_id: 'sv-empty', acpm, acpmToken: 'tok', acpmSecondaryAsrReady: true }), wav, e => emptyFallbackEvents.push(e));
+    assert.equal(emptyFallbackEvents.at(-1)?.event, 'result');
+    assert.equal(emptyFallbackEvents.filter(e => e.event === 'transcript').length, 1);
+
+    const diagText = readFileSync(join(diagDir, 'inference.jsonl'), 'utf8');
+    assert.equal(diagText.includes('SECRET_PRIMARY'), false);
+    assert.equal(diagText.includes('SECRET_SECONDARY'), false);
+
+    // 5. Cancellation during reviewing emits cancelled
+    secondaryText = 'SECRET_SECONDARY';
+    const abortCtrl = new AbortController();
+    cancelAfterSecondaryStart = () => abortCtrl.abort();
+    const cancelEvents: TaskEvent[] = [];
+    await service.run(
+      baseRequest({ task_id: 'sv-cancel', acpm, acpmToken: 'tok', acpmSecondaryAsrReady: true }),
+      wav,
+      e => cancelEvents.push(e),
+      abortCtrl.signal,
+    );
+    assert.equal(cancelEvents.at(-1)?.event, 'cancelled');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

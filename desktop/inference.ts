@@ -13,6 +13,7 @@ import { applyOnlineProviderBodyOptions } from './online-providers';
 import {
   buildAsrPrompt,
   buildPolishPayload,
+  buildPolishPrefixJson,
   buildTranslationPayload,
   buildVerbatimPrompt,
   buildVoiceTranslationPrompt,
@@ -37,6 +38,7 @@ import {
   LLMPurpose,
   polishInstructionForStyle,
   resolveEffectiveStyle,
+  SECONDARY_ASR_MODEL,
   Settings,
   Stage,
   TaskEvent,
@@ -66,6 +68,7 @@ export interface InferenceTaskPayload {
   asr_hotwords?: string[];
   acpm: AcpmSettings;
   acpmToken: string;
+  acpmSecondaryAsrReady?: boolean;
   acpmTextReady: boolean;
   acpmVadReady: boolean;
   online: Partial<Record<Capability, OnlineEndpointPayload>>;
@@ -86,7 +89,8 @@ export interface InferenceUsageRecorder {
 
 export interface InferenceClient {
   checkStatus(settings: Settings, secrets: OnlineSecrets, signal?: AbortSignal): Promise<AcpmRuntimeInfo>;
-  prewarm(settings: Settings, secrets: OnlineSecrets, action: Action): Promise<void>;
+  prewarm(settings: Settings, secrets: OnlineSecrets, action: Action, options?: { skipAsr?: boolean; includeSecondaryAsr?: boolean }): Promise<void>;
+  prefillPolish?(payload: InferenceTaskPayload, signal?: AbortSignal): Promise<string | null>;
   transcribeSegment?(
     payload: InferenceTaskPayload,
     audio: TaskAudio,
@@ -148,6 +152,32 @@ export interface InferenceServiceOptions {
   timeoutMs?: number;
 }
 
+export const SECONDARY_ASR_ENGINE_NAME = 'SenseVoice Small';
+
+export function secondaryAsrLanguageCode(primary?: ASRResult): 'zh' | 'en' | null {
+  if (!primary || primary.language_source !== 'detected') return null;
+  if (primary.language === 'Chinese') return 'zh';
+  if (primary.language === 'English') return 'en';
+  return null;
+}
+
+export function shouldRunSecondaryAsr(
+  request: Pick<InferenceTaskPayload, 'operation' | 'polish' | 'online' | 'acpm' | 'acpmTextReady' | 'acpmSecondaryAsrReady'>,
+  candidates: readonly ASRResult[],
+): { language: 'Chinese' | 'English'; code: 'zh' | 'en' } | null {
+  if (request.operation !== 'dictation' && request.operation !== 'voiceTranslation') return null;
+  const willGenerateText = request.operation !== 'dictation'
+    || (request.polish && Boolean(request.online.text || request.acpmTextReady));
+  if (!willGenerateText) return null;
+  if (request.online.asr) return null;
+  if (request.acpmSecondaryAsrReady !== true) return null;
+  if (request.acpm.asrModel === SECONDARY_ASR_MODEL) return null;
+  if (candidates.length !== 1) return null;
+  const code = secondaryAsrLanguageCode(candidates[0]);
+  if (!code) return null;
+  return { language: code === 'zh' ? 'Chinese' : 'English', code };
+}
+
 function summarizeModels(models: AcpmModelDTO[]): AcpmModelSummary[] {
   return models.map(model => ({
     id: model.id,
@@ -170,6 +200,7 @@ export class InferenceService implements InferenceClient {
   private readonly discoveryCache = new AcpmDiscoveryCache();
   private cachedAcpm?: { key: string; client: AcpmInferenceClient };
   private readonly activeTasks = new Map<string, AbortController>();
+  private readonly prefilledPolishes = new Map<string, { prefix: string; cacheKey: string; enableThinking: boolean }>();
 
   constructor(options: InferenceServiceOptions) {
     this.templates = loadPromptTemplates(options.promptsDir);
@@ -220,6 +251,7 @@ export class InferenceService implements InferenceClient {
       const models = await client.models(signal);
       const summaries = summarizeModels(models);
       const asr = summaries.find(item => item.id === settings.acpm.asrModel);
+      const secondaryAsr = summaries.find(item => item.id === SECONDARY_ASR_MODEL);
       const text = summaries.find(item => item.id === settings.acpm.textModel);
       const vad = summaries.find(item => item.id === 'speech-vad-pyannote');
       return {
@@ -228,6 +260,7 @@ export class InferenceService implements InferenceClient {
         baseURL: mode === 'remote' ? settings.acpm.remoteBaseURL.trim().replace(/\/+$/, '') : undefined,
         models: summaries,
         asrReady: asr?.installed === true,
+        secondaryAsrReady: secondaryAsr?.installed === true,
         textReady: text?.installed === true,
         vadReady: vad ? vad.installed === true : true,
       };
@@ -240,12 +273,14 @@ export class InferenceService implements InferenceClient {
     }
   }
 
-  async prewarm(settings: Settings, secrets: OnlineSecrets, action: Action): Promise<void> {
+  async prewarm(
+    settings: Settings,
+    secrets: OnlineSecrets,
+    action: Action,
+    options?: { skipAsr?: boolean; includeSecondaryAsr?: boolean },
+  ): Promise<void> {
     const models: string[] = [];
     const promptCacheKeys: string[] = [];
-    if (!settings.online.asr.enabled) {
-      models.push(settings.acpm.asrModel);
-    }
     const needsText = action !== 'dictation' || settings.polishEnabled;
     if (needsText && !settings.online.text.enabled) {
       models.push(settings.acpm.textModel);
@@ -253,9 +288,58 @@ export class InferenceService implements InferenceClient {
       else if (action === 'selectionTranslation') promptCacheKeys.push('yanmo-translate-selection');
       else promptCacheKeys.push(settings.style === '保留原话' ? 'yanmo-verbatim' : 'yanmo-polish');
     }
+    if (!options?.skipAsr && !settings.online.asr.enabled && action !== 'selectionTranslation') {
+      models.push(settings.acpm.asrModel);
+    }
+    if (options?.includeSecondaryAsr && needsText && !settings.online.asr.enabled && action !== 'selectionTranslation' && settings.acpm.asrModel !== SECONDARY_ASR_MODEL) {
+      models.push(SECONDARY_ASR_MODEL);
+    }
     if (!models.length) return;
     const client = this.createAcpmClient(settings.acpm, secrets.acpmToken);
     await client.prewarm(models, promptCacheKeys.length ? promptCacheKeys : undefined);
+  }
+
+  async prefillPolish(request: InferenceTaskPayload, signal?: AbortSignal): Promise<string | null> {
+    if (request.operation !== 'dictation' || !request.polish || request.online.text || !request.acpmTextReady) {
+      return null;
+    }
+    const effectiveStyle = resolveEffectiveStyle(request.style, request.context.category);
+    if (effectiveStyle === '保留原话') return null;
+    const instruction = this.templates.polishStyles[effectiveStyle]
+      ?? polishInstructionForStyle(request.style, request.context.category);
+    const prefixJson = buildPolishPrefixJson({ ...request.context, instruction });
+    const client = this.createAcpmClient(request.acpm, request.acpmToken);
+    try {
+      const res = await client.prefillChat(
+        {
+          model: request.acpm.textModel,
+          messages: [
+            { role: 'system', content: this.templates.polish },
+            { role: 'user', content: prefixJson },
+          ],
+          promptCacheKey: 'yanmo-polish-live',
+          baseCacheKey: 'yanmo-polish',
+          enableThinking: true,
+        },
+        'normal',
+        signal,
+      );
+      if (signal?.aborted) return null;
+      this.prefilledPolishes.set(request.task_id, {
+        prefix: prefixJson,
+        cacheKey: 'yanmo-polish-live',
+        enableThinking: true,
+      });
+      this.diagnostic('polish_prefill', {
+        task_id: request.task_id,
+        prefix_tokens: res.prefix_tokens,
+        kv_cache_hit: res.kv_cache_hit,
+        elapsed_ms: Math.round(res.prefill_ms),
+      });
+      return 'yanmo-polish-live';
+    } catch {
+      return null;
+    }
   }
 
   async transcribeSegment(
@@ -271,7 +355,10 @@ export class InferenceService implements InferenceClient {
     const combinedSignal = controller.signal;
     try {
       const before = combineBeforeContext(request.context.before, priorTranscript, 300);
-      const prompt = buildAsrPrompt({ ...request.context, before }, request.asr_hotwords);
+      const supportsPrompt = request.acpm.asrModel !== SECONDARY_ASR_MODEL;
+      const prompt = (request.online.asr || supportsPrompt)
+        ? buildAsrPrompt({ ...request.context, before }, request.asr_hotwords)
+        : undefined;
       const onlineAsr = request.online.asr;
       if (onlineAsr) {
         const text = await this.onlineTranscribe(onlineAsr, audio, prompt, combinedSignal, request.task_id);
@@ -385,7 +472,7 @@ export class InferenceService implements InferenceClient {
       this.diagnostic('stream_chunk_failed', {
         task_id: request.task_id,
         error_type: error instanceof Error ? error.name : 'Unknown',
-        ...(error instanceof AcpmError ? { http_status: error.httpStatus } : {}),
+        ...(error instanceof AcpmError ? { http_status: error.httpStatus, detail: error.detail } : {}),
       });
       throw error;
     }
@@ -454,7 +541,7 @@ export class InferenceService implements InferenceClient {
       this.diagnostic('stream_finish_failed', {
         task_id: request.task_id,
         error_type: error instanceof Error ? error.name : 'Unknown',
-        ...(error instanceof AcpmError ? { http_status: error.httpStatus } : {}),
+        ...(error instanceof AcpmError ? { http_status: error.httpStatus, detail: error.detail } : {}),
       });
       if (error instanceof AcpmError && (error.httpStatus === 404 || error.httpStatus === 501)) {
         return null;
@@ -628,6 +715,7 @@ export class InferenceService implements InferenceClient {
     priority: 'interactive' | 'normal',
     signal: AbortSignal,
     taskId?: string,
+    enableThinking?: boolean,
   ): Promise<{ content: string; finishReason: string | null }> {
     const callId = this.usage?.startLlmCall(purpose, model);
     const started = Date.now();
@@ -644,6 +732,7 @@ export class InferenceService implements InferenceClient {
           maxTokens: 4096,
           separateReasoning: true,
           promptCacheKey,
+          ...(typeof enableThinking === 'boolean' ? { enableThinking } : {}),
         },
         priority,
         signal,
@@ -679,6 +768,7 @@ export class InferenceService implements InferenceClient {
     priority: 'interactive' | 'normal',
     signal: AbortSignal,
     taskId?: string,
+    enableThinking?: boolean,
   ): Promise<{ text: string; engine: string }> {
     const online = request.online.text;
     let output: { content: string; finishReason: string | null };
@@ -689,7 +779,7 @@ export class InferenceService implements InferenceClient {
     } else if (request.acpmTextReady) {
       engine = request.acpm.textModel;
       const client = this.createAcpmClient(request.acpm, request.acpmToken);
-      output = await this.acpmChat(client, request.acpm.textModel, system, payload, promptCacheKey, purpose, priority, signal, taskId);
+      output = await this.acpmChat(client, request.acpm.textModel, system, payload, promptCacheKey, purpose, priority, signal, taskId, enableThinking);
     } else {
       throw new Error('请先启动 AcpmRuntime 并准备文字模型，或在设置中启用在线文字处理 API。');
     }
@@ -733,6 +823,17 @@ export class InferenceService implements InferenceClient {
       onEvent({ event: 'stage', task_id: request.task_id, stage });
     };
 
+    let archivePromise: Promise<TaskEvent | undefined> | undefined;
+    const flushArchive = async () => {
+      if (!archivePromise) return;
+      const pending = archivePromise;
+      archivePromise = undefined;
+      const audioEvent = await pending;
+      if (audioEvent && !controller.signal.aborted) {
+        onEvent(audioEvent);
+      }
+    };
+
     try {
       const operation = request.operation;
       const hasText = Boolean(request.online.text || request.acpmTextReady);
@@ -762,7 +863,10 @@ export class InferenceService implements InferenceClient {
           }
           emitStage('transcribing');
           const onlineAsr = request.online.asr;
-          const prompt = buildAsrPrompt(request.context, request.asr_hotwords);
+          const supportsPrompt = request.acpm.asrModel !== SECONDARY_ASR_MODEL;
+          const prompt = (onlineAsr || supportsPrompt)
+            ? buildAsrPrompt(request.context, request.asr_hotwords)
+            : undefined;
           let transcriptText = '';
           let detectedLanguage: string | null = null;
           let languageSource: ASRResult['language_source'] = 'unknown';
@@ -833,31 +937,86 @@ export class InferenceService implements InferenceClient {
           controller.signal.throwIfAborted();
           onEvent({ event: 'transcript', task_id: request.task_id, text: original, asr_results: structuredClone(candidates) });
         }
+      } else {
+        original = request.text;
+      }
 
-        if (request.archive_audio && this.archiveAudio) {
+      if ((operation === 'dictation' || operation === 'voiceTranslation') && request.archive_audio && this.archiveAudio) {
+        const archiveAudio = this.archiveAudio;
+        archivePromise = (async (): Promise<TaskEvent | undefined> => {
           try {
-            const archived = await this.archiveAudio(audio, request.task_id);
+            const archived = await archiveAudio(audio, request.task_id);
             controller.signal.throwIfAborted();
             if (archived?.length) {
-              onEvent({ event: 'audio', task_id: request.task_id, audio_data: archived.toString('base64') });
-            } else {
-              throw new Error('EmptyArchive');
+              return { event: 'audio', task_id: request.task_id, audio_data: archived.toString('base64') };
             }
+            throw new Error('EmptyArchive');
           } catch (error) {
-            if (controller.signal.aborted) throw error;
+            if (controller.signal.aborted) return undefined;
             this.diagnostic('audio_archive_failed', {
               task_id: request.task_id,
               error_type: error instanceof Error ? error.name : 'Unknown',
             });
-            onEvent({
+            return {
               event: 'audio',
               task_id: request.task_id,
               audio_warning: '录音未保存：音频压缩失败，文字处理继续。',
-            });
+            };
           }
+        })();
+      }
+
+      const secondarySpec = audio ? shouldRunSecondaryAsr(request, candidates) : null;
+      if (secondarySpec && audio) {
+        emitStage('reviewing');
+        const client = this.createAcpmClient(request.acpm, request.acpmToken);
+        this.diagnostic('model_start', {
+          task_id: request.task_id,
+          command: 'transcribe_secondary',
+          provider: 'acpm',
+          model: SECONDARY_ASR_MODEL,
+          language: secondarySpec.code,
+        });
+        const secondaryBegin = Date.now();
+        try {
+          const res = await client.transcribe(
+            audio,
+            {
+              model: SECONDARY_ASR_MODEL,
+              language: secondarySpec.code,
+              vadFilter: true,
+              timestamps: false,
+            },
+            controller.signal,
+          );
+          const secondaryText = String(res.text ?? '').trim();
+          this.diagnostic('model_complete', {
+            task_id: request.task_id,
+            command: 'transcribe_secondary',
+            elapsed_ms: Date.now() - secondaryBegin,
+            output_chars: secondaryText.length,
+          });
+          if (secondaryText) {
+            candidates.push({
+              engine_name: SECONDARY_ASR_ENGINE_NAME,
+              transcript: secondaryText,
+              language: secondarySpec.language,
+              language_source: 'forced',
+            });
+            controller.signal.throwIfAborted();
+            onEvent({ event: 'transcript', task_id: request.task_id, text: original, asr_results: structuredClone(candidates) });
+          } else {
+            this.diagnostic('secondary_asr_skipped', { task_id: request.task_id, reason: 'empty_transcript' });
+          }
+        } catch (error) {
+          if (controller.signal.aborted) throw error;
+          this.diagnostic('secondary_asr_failed', {
+            task_id: request.task_id,
+            error_type: error instanceof Error ? error.name : 'Unknown',
+            elapsed_ms: Date.now() - secondaryBegin,
+            ...(error instanceof AcpmError ? { code: error.code, http_status: error.httpStatus } : {}),
+          });
         }
-      } else {
-        original = request.text;
       }
 
       let resultText = original;
@@ -933,11 +1092,19 @@ export class InferenceService implements InferenceClient {
           const instruction = this.templates.polishStyles[effectiveStyle]
             ?? polishInstructionForStyle(request.style, request.context.category);
           const payload = buildPolishPayload({ ...promptBase, instruction });
+          const prefilled = this.prefilledPolishes.get(request.task_id);
+          const cacheKey = (
+            prefilled
+            && prefilled.enableThinking === true
+            && JSON.stringify(payload).startsWith(prefilled.prefix)
+          )
+            ? prefilled.cacheKey
+            : 'yanmo-polish';
           const generated = await this.generateText(
             request,
             this.templates.polish,
             payload,
-            'yanmo-polish',
+            cacheKey,
             'polish',
             'interactive',
             controller.signal,
@@ -949,6 +1116,7 @@ export class InferenceService implements InferenceClient {
       }
 
       if (!resultText) {
+        await flushArchive();
         this.diagnostic('task_error', { task_id: request.task_id, stage: currentStage, error_type: 'EmptyModelOutput' });
         emitTerminal({
           event: 'error',
@@ -959,14 +1127,17 @@ export class InferenceService implements InferenceClient {
         return;
       }
 
+      await flushArchive();
       controller.signal.throwIfAborted();
       this.diagnostic('task_complete', { task_id: request.task_id, elapsed_ms: Date.now() - started });
       emitTerminal({ event: 'result', task_id: request.task_id, text: resultText, original, processed });
     } catch (error) {
       if (controller.signal.aborted) {
+        void archivePromise?.catch(() => undefined);
         this.diagnostic('task_cancelled', { task_id: request.task_id, stage: currentStage });
         emitTerminal({ event: 'cancelled', task_id: request.task_id, original });
       } else {
+        await flushArchive().catch(() => undefined);
         this.diagnostic('task_error', {
           task_id: request.task_id,
           stage: currentStage,
@@ -982,6 +1153,7 @@ export class InferenceService implements InferenceClient {
       }
     } finally {
       signal?.removeEventListener('abort', onAbort);
+      this.prefilledPolishes.delete(request.task_id);
       if (this.activeTasks.get(request.task_id) === controller) {
         this.activeTasks.delete(request.task_id);
       }
@@ -1025,6 +1197,7 @@ export class InferenceService implements InferenceClient {
   }
 
   async cancel(taskId: string): Promise<void> {
+    this.prefilledPolishes.delete(taskId);
     this.activeTasks.get(taskId)?.abort();
   }
 }

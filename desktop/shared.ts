@@ -2,7 +2,7 @@ import polishStyles from '../engine/polish-styles.json';
 
 export type Action = 'dictation' | 'voiceTranslation' | 'selectionTranslation';
 export type Language = 'en' | 'zh-Hans' | 'ja' | 'de';
-export type Stage = 'idle' | 'preparing' | 'recording' | 'transcribing' | 'polishing' | 'translating' | 'inserting' | 'success' | 'failure';
+export type Stage = 'idle' | 'preparing' | 'recording' | 'transcribing' | 'reviewing' | 'polishing' | 'translating' | 'inserting' | 'success' | 'failure';
 export type Page = 'desk' | 'manuscripts' | 'dictionary' | 'settings';
 export const LLM_PURPOSES = { polish: '文本润色', hotword_extract: '热词提取', translate: '翻译' } as const;
 export type LLMPurpose = keyof typeof LLM_PURPOSES;
@@ -82,6 +82,7 @@ export interface AcpmRuntimeInfo {
   error?: string;
   models: AcpmModelSummary[];
   asrReady: boolean;
+  secondaryAsrReady: boolean;
   textReady: boolean;
   vadReady: boolean;
 }
@@ -163,8 +164,9 @@ export function polishInstructionForStyle(style: string, category?: string): str
 export const FN_MODIFIER = 1 << 23;
 export const MODIFIER_NAMES: Record<number, string> = { 63: 'FN', 59: '左 Control', 62: '右 Control', 56: '左 Shift', 60: '右 Shift', 58: '左 Option', 61: '右 Option', 55: '左 Command', 54: '右 Command' };
 const MODIFIER_BITS: Record<number, number> = { 59: 4096, 62: 4096, 56: 512, 60: 512, 58: 2048, 61: 2048, 55: 256, 54: 256 };
+export const SECONDARY_ASR_MODEL = 'sensevoice-small';
 export const defaultAcpmInfo = (mode: 'local' | 'remote' = 'local'): AcpmRuntimeInfo => ({
-  connected: false, source: mode, models: [], asrReady: false, textReady: false, vadReady: false,
+  connected: false, source: mode, models: [], asrReady: false, secondaryAsrReady: false, textReady: false, vadReady: false,
 });
 export const defaultSettings = (): Settings => ({
   acpm: { mode: 'local', remoteBaseURL: 'http://acpm.local:18790', asrModel: 'qwen3-asr-1.7b', textModel: 'yanmo-correct-4b-cot', vadEnabled: true },

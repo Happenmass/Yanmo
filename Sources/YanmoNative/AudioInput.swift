@@ -391,8 +391,13 @@ final class WAVCapture: @unchecked Sendable {
         let recorded: RecordedWAV = try lock.withLock {
             guard !closed else { throw EngineError(message: "录音已经结束。") }
             closed = true
-            if onPreviewChunk != nil && !previewPending.isEmpty && !previewPreRoll.isEmpty {
-                previewPending.append(contentsOf: previewPreRoll)
+            let emitted = vad.emittedCount
+            if onPreviewChunk != nil && !previewPreRoll.isEmpty {
+                if !previewPending.isEmpty {
+                    previewPending.append(contentsOf: previewPreRoll)
+                } else if previewWasSpeaking || (emitted == 0 && (vad.hasActiveSpeech || frames > 0)) {
+                    previewPending = previewPreRoll
+                }
             }
             let tailPreviewPcm16: Data? = (onPreviewChunk != nil && !previewPending.isEmpty)
                 ? Self.encodePCM16LE(previewPending[...])
@@ -403,7 +408,6 @@ final class WAVCapture: @unchecked Sendable {
             defer { data = Data() }
             if let failure { throw failure }
             guard frames > 0 else { throw EngineError(message: "录音没有生成，请重试。") }
-            let emitted = vad.emittedCount
             var tailData: Data?
             if onSegment != nil && emitted > 0, let tail = vad.finish(totalFrames: frames) {
                 tailData = sliceWAV(startFrame: tail.startFrame, endFrame: tail.endFrame)

@@ -19,6 +19,7 @@ import {
   NativeStatus,
   Page,
   resolveEffectiveStyle,
+  SECONDARY_ASR_MODEL,
   Settings,
   Shortcut,
   shortcutID,
@@ -56,6 +57,7 @@ interface Task {
   screenshotImage?: Buffer;
   pretranscribed?: boolean;
   session?: DictationSession;
+  prefillAbort?: AbortController;
 }
 
 export class Controller extends EventEmitter {
@@ -74,7 +76,12 @@ export class Controller extends EventEmitter {
   /** A single local screenshot, requested only when ending an opted-in recording. */
   captureRecordingScreenshot?: () => Promise<Buffer | undefined>;
 
-  constructor(readonly store: LibraryStore, readonly native: NativeBridge, readonly inference: InferenceClient) {
+  constructor(
+    readonly store: LibraryStore,
+    readonly native: NativeBridge,
+    readonly inference: InferenceClient,
+    options?: { manuscriptEditDebounceMs?: number },
+  ) {
     super();
     this.state = {
       page: 'desk', stage: 'idle', action: 'dictation', settings: store.settings, library: store.library,
@@ -103,6 +110,7 @@ export class Controller extends EventEmitter {
       },
       terms => { this.state.learnedTerms = terms; },
       message => this.notice(message),
+      options?.manuscriptEditDebounceMs,
     );
 
     native.on('shortcut', ({ action, destination }: { action: Action; destination: Destination }) => {
@@ -453,7 +461,29 @@ export class Controller extends EventEmitter {
       this.changed();
       const prewarmAcpm = this.state.runtime.capabilities.asr === 'acpm'
         || (this.state.runtime.capabilities.text === 'acpm' && (action !== 'dictation' || task.settings.polishEnabled));
-      if (prewarmAcpm) void this.inference.prewarm(task.settings, this.secrets(), action).catch(() => {});
+      const prewarmPromise = prewarmAcpm
+        ? this.inference.prewarm(task.settings, this.secrets(), action, {
+            skipAsr: session.canStreamFinish,
+            includeSecondaryAsr: this.state.acpm.secondaryAsrReady,
+          }).catch(() => {})
+        : undefined;
+      if (task.settings.readContext && !task.destination.before && !task.destination.after && !task.destination.secure) {
+        void this.native.call('capture', { readContext: true })
+          .then(refreshed => {
+            if (!this.valid(task) || this.state.stage !== 'recording') return;
+            if (refreshed.before && !task.destination.before) task.destination.before = String(refreshed.before);
+            if (refreshed.after && !task.destination.after) task.destination.after = String(refreshed.after);
+            if (refreshed.category && (!task.destination.category || task.destination.category === 'general')) {
+              task.destination.category = String(refreshed.category);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            this.triggerPolishPrefill(task, prewarmPromise);
+          });
+      } else {
+        this.triggerPolishPrefill(task, prewarmPromise);
+      }
       this.clock = setInterval(() => {
         if (!this.valid(task)) return;
         this.state.seconds = (Date.now() - task.started) / 1000;
@@ -465,18 +495,41 @@ export class Controller extends EventEmitter {
     }
   }
 
+  private triggerPolishPrefill(task: Task, afterPrewarm?: Promise<void>) {
+    if (!this.valid(task) || this.state.stage !== 'recording' || task.prefillAbort) return;
+    if (task.action !== 'dictation' || !task.settings.polishEnabled) return;
+    if (this.state.runtime.capabilities.text !== 'acpm' || !this.inference.prefillPolish) return;
+    const abort = new AbortController();
+    task.prefillAbort = abort;
+    const run = () => {
+      if (abort.signal.aborted || !this.valid(task) || this.state.stage !== 'recording') return;
+      void this.inference.prefillPolish?.(this.payload(task, 'dictation'), abort.signal).catch(() => {});
+    };
+    if (afterPrewarm) void afterPrewarm.finally(run);
+    else run();
+  }
+
   async finishRecording() {
     const task = this.task;
     const session = task?.session;
     if (!task || !session || this.state.stage !== 'recording') return;
+    task.prefillAbort?.abort();
     const canStreamFinish = session.beginFinishing();
     this.state.liveProvisional = '';
     task.recordingEndedAtMs = Date.now();
     const seconds = (task.recordingEndedAtMs - task.started) / 1000;
     clearInterval(this.clock);
     this.state.seconds = seconds;
+    const likelySecondaryReview = canStreamFinish
+      && this.state.acpm.secondaryAsrReady
+      && !task.settings.online.asr.enabled
+      && task.settings.acpm.asrModel !== SECONDARY_ASR_MODEL
+      && (task.action === 'voiceTranslation'
+        || (task.settings.polishEnabled && this.state.runtime.capabilities.text !== 'unavailable'));
     this.state.stage = canStreamFinish
-      ? (task.action === 'voiceTranslation' ? 'translating' : 'polishing')
+      ? (likelySecondaryReview
+          ? 'reviewing'
+          : (task.action === 'voiceTranslation' ? 'translating' : 'polishing'))
       : 'transcribing';
     this.state.liveTranscript = session.liveTranscript;
     this.state.level = 0;
@@ -553,6 +606,7 @@ export class Controller extends EventEmitter {
       ...(voice ? { asr_hotwords: selectASRHotwords(scope) } : {}),
       acpm: task.settings.acpm,
       acpmToken: this.acpmToken,
+      acpmSecondaryAsrReady: this.state.acpm.secondaryAsrReady,
       acpmTextReady: this.state.runtime.capabilities.text === 'acpm',
       acpmVadReady: this.state.acpm.vadReady,
       online: Object.fromEntries((Object.keys(task.settings.online) as Capability[])
@@ -573,7 +627,7 @@ export class Controller extends EventEmitter {
     let result: TaskEvent | undefined;
     const running = this.inference.run(this.payload(task, operation, text, language), task.audio, event => {
       if (!this.valid(task)) return;
-      if (event.event === 'stage' && ['transcribing', 'polishing', 'translating'].includes(event.stage || '')) {
+      if (event.event === 'stage' && ['transcribing', 'reviewing', 'polishing', 'translating'].includes(event.stage || '')) {
         this.state.stage = event.stage!;
         this.changed();
       }
@@ -600,7 +654,13 @@ export class Controller extends EventEmitter {
     return result;
   }
 
-  private saveTask(task: Task, text: string, processed: boolean, matches?: Set<string>) {
+  private saveTask(
+    task: Task,
+    text: string,
+    processed: boolean,
+    matches?: Set<string>,
+    overrides?: { application?: string; deliveryNote?: string },
+  ) {
     this.state.draft = text;
     this.state.original = task.original;
     this.state.asrResults = task.asrResults;
@@ -615,10 +675,11 @@ export class Controller extends EventEmitter {
         original: task.original,
         text,
         seconds: this.state.seconds,
-        application: task.destination.name || '言墨文稿',
+        application: overrides?.application || task.destination.name || '言墨文稿',
         polished: processed,
         asrResults: structuredClone(task.asrResults),
         userEdited: this.userEdited,
+        ...(overrides?.deliveryNote !== undefined ? { deliveryNote: overrides.deliveryNote } : {}),
         ...(task.audioWarning ? { audioWarning: task.audioWarning } : {}),
         ...(task.recordingEndedAtMs ? { recordingEndedAtMs: task.recordingEndedAtMs } : {}),
       };
@@ -645,19 +706,6 @@ export class Controller extends EventEmitter {
     return true;
   }
 
-  private delivery(message: string) {
-    const id = this.state.selectedID;
-    const item = id ? this.store.library.manuscripts.find(value => value.id === id) : undefined;
-    if (!item) return;
-    try {
-      this.store.updateManuscriptText(item.id, item.text, { deliveryNote: message });
-      this.state.library = this.store.library;
-      this.remoteRevision = this.store.remoteRevision;
-    } catch {
-      this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
-    }
-  }
-
   private recordAppInput(event: AppInputEvent) {
     if (!event.eventId || !event.appKey || !Number.isSafeInteger(event.occurredAtMs)
         || !Number.isSafeInteger(event.characters) || event.characters <= 0) return;
@@ -668,18 +716,22 @@ export class Controller extends EventEmitter {
   private async process(task: Task, screenshot?: Promise<Buffer | undefined>) {
     const result = await this.collect(task, task.action === 'voiceTranslation' ? 'voiceTranslation' : 'dictation');
     if (!result || !this.valid(task)) return;
-    if (screenshot) task.screenshotImage = await screenshot;
-    if (!this.valid(task)) return;
-    if (screenshot && !task.screenshotImage?.length) this.state.notice = '本次未能保存截屏，文字处理继续。';
     // Only successful live dictation counts. Rank against every in-scope term,
     // including those that did not fit in this recording's ASR prompt.
     const scope = scopedTerms(task.lexicon, task.destination.category);
     const matches = task.writeToFocus && task.action === 'dictation'
       ? matchedTermIDs([...scope.application, ...scope.global], result.text!)
       : undefined;
-    this.saveTask(task, result.text!, result.processed === true, matches);
+    const settleScreenshot = async () => {
+      if (!screenshot) return true;
+      task.screenshotImage = await screenshot;
+      if (!this.valid(task)) return false;
+      if (!task.screenshotImage?.length) this.state.notice = '本次未能保存截屏，文字处理继续。';
+      return true;
+    };
     if (task.writeToFocus) {
       if (task.session?.committedStreamText && !task.settings.polishEnabled && task.action === 'dictation') {
+        if (!(await settleScreenshot())) return;
         const characters = characterCount(result.text!);
         const appName = task.session.streamDestinationName || task.destination.name || '当前应用';
         this.recordAppInput({
@@ -691,15 +743,10 @@ export class Controller extends EventEmitter {
           confirmed: false,
         });
         this.state.destinationName = appName;
-        const item = this.store.library.manuscripts.find(value => value.id === task.manuscriptID);
-        if (item) {
-          try {
-            this.store.updateManuscriptText(item.id, item.text, { application: appName });
-            this.state.library = this.store.library;
-            this.remoteRevision = this.store.remoteRevision;
-          } catch { /* Delivery note call below reports storage failures. */ }
-        }
-        this.delivery('已向当前输入位置发送一次粘贴。');
+        this.saveTask(task, result.text!, result.processed === true, matches, {
+          application: appName,
+          deliveryNote: '已向当前输入位置发送一次粘贴。',
+        });
         this.state.stage = 'idle';
         if (appName === '言墨') {
           this.state.page = 'manuscripts';
@@ -732,18 +779,12 @@ export class Controller extends EventEmitter {
             });
           }
           if (!this.valid(task)) return;
-          if (response.name) {
-            this.state.destinationName = response.name;
-            const item = this.store.library.manuscripts.find(value => value.id === task.manuscriptID);
-            if (item) {
-              try {
-                this.store.updateManuscriptText(item.id, item.text, { application: response.name });
-                this.state.library = this.store.library;
-                this.remoteRevision = this.store.remoteRevision;
-              } catch { /* Delivery note call below reports storage failures. */ }
-            }
-          }
-          this.delivery(response.message || '已向当前输入位置发送一次粘贴。');
+          if (!(await settleScreenshot())) return;
+          if (response.name) this.state.destinationName = response.name;
+          this.saveTask(task, result.text!, result.processed === true, matches, {
+            application: response.name || task.destination.name || '言墨文稿',
+            deliveryNote: response.message || '已向当前输入位置发送一次粘贴。',
+          });
           this.state.stage = 'idle';
           if (response.name === '言墨') {
             this.state.page = 'manuscripts';
@@ -751,12 +792,17 @@ export class Controller extends EventEmitter {
           }
         } catch (error) {
           if (!this.valid(task)) return;
-          this.delivery('未写入：' + (error as Error).message);
+          if (!(await settleScreenshot())) return;
+          this.saveTask(task, result.text!, result.processed === true, matches, {
+            deliveryNote: '未写入：' + (error as Error).message,
+          });
           await this.fail(task, (error as Error).message);
           return;
         }
       }
     } else {
+      if (!(await settleScreenshot())) return;
+      this.saveTask(task, result.text!, result.processed === true, matches);
       this.state.stage = 'idle';
       this.state.page = 'manuscripts';
       this.emit('reveal');
@@ -833,6 +879,7 @@ export class Controller extends EventEmitter {
     if (!this.state.draft) return;
     const text = this.state.draft;
     const selected = this.state.selectedID;
+    if (selected) this.learner.cancelManuscriptEdit(selected);
     const task = await this.begin('dictation', {}, false, selected ?? undefined);
     if (!task) return;
     task.manual = true;
@@ -926,6 +973,7 @@ export class Controller extends EventEmitter {
       return;
     }
     task.session?.cancel();
+    task.prefillAbort?.abort();
     if (task.session?.original && !task.original) task.original = task.session.original;
     if (task.session?.asrResults.length && !task.asrResults.length) task.asrResults = task.session.asrResults;
     this.task = undefined;
@@ -997,7 +1045,8 @@ export class Controller extends EventEmitter {
     if (!isCurrentSelection || busy(this.state.stage)) {
       if (!id || id === this.task?.manuscriptID) return;
       if (this.checkRemoteSyncConflict()) return;
-      if (!this.store.library.manuscripts.some(item => item.id === id)) return;
+      const existing = this.store.library.manuscripts.find(item => item.id === id);
+      if (!existing) return;
       if (isCurrentSelection) {
         if (text !== this.state.draft) this.userEdited = true;
         this.state.draft = text;
@@ -1006,6 +1055,15 @@ export class Controller extends EventEmitter {
         this.store.updateManuscriptText(id, text, { userEdited: true });
         this.state.library = this.store.library;
         this.remoteRevision = this.store.remoteRevision;
+        if (text !== existing.text) {
+          this.learner.scheduleManuscriptEdit({
+            manuscriptId: id,
+            baseText: existing.text,
+            editedText: text,
+            transcript: existing.original !== existing.text ? existing.original : undefined,
+            group: 'global',
+          });
+        }
       } catch {
         this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
       }
@@ -1016,10 +1074,20 @@ export class Controller extends EventEmitter {
     if (text !== this.state.draft) this.userEdited = true;
     this.state.draft = text;
     if (id) {
+      const existing = this.store.library.manuscripts.find(item => item.id === id);
       try {
         this.store.updateManuscriptText(id, text, { userEdited: this.userEdited });
         this.state.library = this.store.library;
         this.remoteRevision = this.store.remoteRevision;
+        if (existing && text !== existing.text) {
+          this.learner.scheduleManuscriptEdit({
+            manuscriptId: id,
+            baseText: existing.text,
+            editedText: text,
+            transcript: existing.original !== existing.text ? existing.original : undefined,
+            group: 'global',
+          });
+        }
       } catch {
         this.state.notice = '文稿或设置未保存，请检查存储空间后重试；当前正文仍可复制。';
       }
@@ -1030,6 +1098,7 @@ export class Controller extends EventEmitter {
   deleteManuscript(id: string) {
     if (busy(this.state.stage)) return;
     if (this.checkRemoteSyncConflict()) return;
+    this.learner.cancelManuscriptEdit(id);
     try {
       this.store.deleteManuscript(id);
       this.state.library = this.store.library;
@@ -1100,6 +1169,7 @@ export class Controller extends EventEmitter {
   async shutdown() {
     this.shuttingDown = true;
     this.learner.disarm();
+    this.learner.cancelManuscriptEdit();
     this.learner.clear();
     clearTimeout(this.dismiss);
     clearInterval(this.clock);

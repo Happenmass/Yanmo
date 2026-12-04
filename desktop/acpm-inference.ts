@@ -7,6 +7,7 @@ import {
   type AcpmAsrStreamStartResponse,
   type AcpmAsrStreamStatusResponse,
   type AcpmChatCompletionResponse,
+  type AcpmChatPrefillResponse,
   type AcpmClientOptions,
   type AcpmHealthResponse,
   type AcpmModelDTO,
@@ -212,6 +213,7 @@ export class AcpmInferenceClient {
       maxTokens?: number;
       separateReasoning?: boolean;
       promptCacheKey?: string;
+      enableThinking?: boolean;
     },
     priority: AcpmPriority = 'interactive',
     signal?: AbortSignal,
@@ -225,7 +227,33 @@ export class AcpmInferenceClient {
       separate_reasoning: payload.separateReasoning ?? true,
     };
     if (payload.promptCacheKey) body.prompt_cache_key = payload.promptCacheKey;
+    if (typeof payload.enableThinking === 'boolean') body.enable_thinking = payload.enableThinking;
     return this.transport.request<AcpmChatCompletionResponse>('POST', '/v1/chat/completions', {
+      json: body,
+      priority,
+      signal,
+    });
+  }
+
+  async prefillChat(
+    payload: {
+      model: string;
+      messages: { role: string; content: string }[];
+      promptCacheKey: string;
+      baseCacheKey?: string;
+      enableThinking?: boolean;
+    },
+    priority: AcpmPriority = 'normal',
+    signal?: AbortSignal,
+  ): Promise<AcpmChatPrefillResponse> {
+    const body: Record<string, unknown> = {
+      model: payload.model,
+      messages: payload.messages,
+      prompt_cache_key: payload.promptCacheKey,
+    };
+    if (payload.baseCacheKey) body.base_cache_key = payload.baseCacheKey;
+    if (typeof payload.enableThinking === 'boolean') body.enable_thinking = payload.enableThinking;
+    return this.transport.request<AcpmChatPrefillResponse>('POST', '/v1/chat/prefill', {
       json: body,
       priority,
       signal,

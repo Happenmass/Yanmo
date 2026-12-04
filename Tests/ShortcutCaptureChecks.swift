@@ -94,11 +94,14 @@ struct ShortcutCaptureChecks {
         print("PASS: original custom shortcuts coexist; F-keys are not mistaken for physical FN")
 
         var returns = 0
+        let cmd: UInt64 = 1 << 20
         keys.onReturn = { returns += 1 }
         precondition(!send(.keyDown, 36) && !send(.keyUp, 36))
         precondition(!send(.keyDown, 76))
+        precondition(!send(.keyDown, 36, cmd))
+        precondition(!send(.keyDown, 76, cmd))
         precondition(!send(.keyDown, 36, shift) && !send(.keyDown, 36, repeatKey: true))
-        precondition(returns == 2)
-        print("PASS: plain Return and keypad Enter are observed once and passed through")
+        precondition(returns == 4)
+        print("PASS: plain Return, keypad Enter, and Cmd+Return are observed once and passed through")
     }
 }

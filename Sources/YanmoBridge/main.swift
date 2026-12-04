@@ -36,7 +36,8 @@ final class Bridge {
             let finishing = self.active
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let target = finishing ? [:] : await self.capture(context: self.readContext, in: application, requireForeground: true)
+                let maxAttempts = action == .selectionTranslation ? 4 : 1
+                let target = finishing ? [:] : await self.capture(context: self.readContext, in: application, requireForeground: true, maxAttempts: maxAttempts)
                 self.send(["event": "shortcut", "action": action.rawValue, "destination": target])
             }
         }
@@ -69,7 +70,7 @@ final class Bridge {
         send(value)
     }
 
-    private func capture(context: Bool, in application: NSRunningApplication?, requireForeground: Bool) async -> [String: Any] {
+    private func capture(context: Bool, in application: NSRunningApplication?, requireForeground: Bool, maxAttempts: Int = 4) async -> [String: Any] {
         guard let application, application.processIdentifier != parentPID else { return [:] }
         var fallback: InputDestination?
         func retain(_ target: InputDestination) -> [String: Any] {
@@ -79,8 +80,9 @@ final class Bridge {
             return ["id": id, "name": target.name, "category": target.category(readContext: context), "before": target.before,
                     "after": target.after, "secure": target.secure]
         }
+        let attempts = max(1, maxAttempts)
         // Pin the app at the trigger; never recover focus from a different app.
-        for attempt in 0..<4 {
+        for attempt in 0..<attempts {
             guard !application.isTerminated,
                   !requireForeground || NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier else {
                 return [:] // Context is optional; a focus change never blocks recording.
@@ -89,7 +91,7 @@ final class Bridge {
                 if target.element != nil { return retain(target) }
                 if fallback == nil { fallback = target }
             }
-            if attempt < 3 { try? await Task.sleep(nanoseconds: 70_000_000) }
+            if attempt < attempts - 1 { try? await Task.sleep(nanoseconds: 70_000_000) }
         }
         // AX readability is optional. An opaque app still records normally;
         // delivery resolves the current focus later, independently of this snapshot.
@@ -400,6 +402,7 @@ final class Bridge {
         correction?.stop(); correction = nil; lastRecording = nil
         recordingGeneration = UUID(); meter?.invalidate(); recorder.cancel(); trustWatch?.invalidate()
         deliveryTask?.cancel(); selectionTask?.cancel()
+        InputDestination.flushPendingClipboardRestore()
         for url in audioFiles { try? FileManager.default.removeItem(at: url) }
         audioFiles.removeAll(); destinations.removeAll()
     }

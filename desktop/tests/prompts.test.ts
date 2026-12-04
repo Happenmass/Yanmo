@@ -6,6 +6,7 @@ import {
   buildAsrPrompt,
   buildFusionPayload,
   buildPolishPayload,
+  buildPolishPrefixJson,
   buildTranslationPayload,
   buildVerbatimPrompt,
   buildVoiceTranslationPrompt,
@@ -187,4 +188,21 @@ test('按应用自动切换整理风格与显式即时消息指令路由', () =>
   assert.equal(resolveEffectiveStyle('文档段落', 'messaging'), '文档段落');
   assert.equal(polishInstructionForStyle('文档段落', 'messaging'), DOC_POLISH_INSTRUCTION);
   assert.equal(resolveEffectiveStyle('保留原话', 'messaging'), '保留原话');
+});
+
+test('buildPolishPrefixJson 与 buildPolishPayload 序列化前缀严格逐字节一致', () => {
+  const ctx = {
+    instruction: IM_POLISH_INSTRUCTION,
+    application: '微信',
+    category: 'messaging',
+    before: '上一句话',
+    after: '下一句话',
+  };
+  const prefix = buildPolishPrefixJson(ctx);
+  assert.ok(prefix.endsWith('"ASR_RESULTS":['));
+  const full = JSON.stringify(buildPolishPayload({
+    ...ctx,
+    asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: '测试前缀匹配' }],
+  }));
+  assert.ok(full.startsWith(prefix));
 });

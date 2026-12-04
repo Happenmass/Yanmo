@@ -268,7 +268,24 @@ struct Checks {
             let out48A = resampler48.process(Array(ramp48[..<2400]))
             let out48B = resampler48.process(Array(ramp48[2400...]))
             try require(out48A.count + out48B.count == 1600, "48kHz -> 16kHz exact 3:1 output sample count")
-            try require(abs(out48B[0] - 0.5) < 0.001, "48kHz chunk boundary preserves fractional continuity")
+            try require(abs((out48B[0] - out48A.last!) - (3.0 / 4800.0)) < 0.0005, "48kHz chunk boundary preserves continuous slope")
+            try require(abs(out48B[0] - (0.5 - Float(15) / 4800.0)) < 0.001, "48kHz chunk boundary reflects exact 15-sample FIR group delay")
+
+            // Anti-aliasing check: 12 kHz tone at 48 kHz must be attenuated >40 dB; 1 kHz tone preserved
+            var aliasTest = LinearResampler16k(inputSampleRate: 48000)
+            let high48 = (0..<4800).map { sinf(2.0 * Float.pi * 12000.0 * Float($0) / 48000.0) }
+            let highOut = aliasTest.process(Array(high48[..<2400])) + aliasTest.process(Array(high48[2400...]))
+            let highSteady = Array(highOut.dropFirst(40))
+            let highRms = sqrt(highSteady.reduce(0.0) { $0 + Double($1 * $1) } / Double(highSteady.count))
+            try require(highRms < 0.01, "12 kHz tone above Nyquist must be attenuated (<0.01 RMS), got \(highRms)")
+
+            aliasTest.reset()
+            let pass48 = (0..<4800).map { sinf(2.0 * Float.pi * 1000.0 * Float($0) / 48000.0) }
+            let passOut = aliasTest.process(Array(pass48[..<2400])) + aliasTest.process(Array(pass48[2400...]))
+            let passSteady = Array(passOut.dropFirst(40))
+            let passRms = sqrt(passSteady.reduce(0.0) { $0 + Double($1 * $1) } / Double(passSteady.count))
+            let expectedSineRms = 1.0 / sqrt(2.0)
+            try require((expectedSineRms * 0.95 ... expectedSineRms * 1.05).contains(passRms), "1 kHz passband tone RMS must be preserved, got \(passRms)")
 
             var resampler441 = LinearResampler16k(inputSampleRate: 44100)
             let sig441 = (0..<4410).map { sin(Float($0) * 0.01) }
