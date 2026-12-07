@@ -10,23 +10,66 @@
 
 ![主窗口](docs/design/main-window-v2.png)
 
-## 下载安装
+## 快速上手与安装
 
-- **Mac 桌面端**：从[下载页](https://happenmass.github.io/Yanmo/)或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest) 下载 `Yanmo-1.0.7-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」。要求 Apple Silicon、macOS 14+。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
-- **Android 输入法**：在 [android-v1.15.94-yanmo.25](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.25) 下载签名 APK（`arm64-v8a`，最低 Android 9），详情见 [言墨 Android 说明](android/README.md)。
+言墨本体轻量化，不内置推理引擎或模型权重；本地推理分别由对应平台的 `acpm` 运行时提供，按下方平台步骤几分钟即可配好。
 
-从 0.4.6 起（Android 从 `yanmo.19` 起），可在「设置 → 软件更新」或言墨菜单中检查更新。确认后，言墨会下载并校验 GitHub 安装包（Mac 校验证书与 SHA-256，Android 校验 SHA-256 与同发布签名），完整退出后替换或调起系统安装器完成更新。正式版和 Mac 原生录音桥接均使用团队 ID `299DDXTQH5` 的 Developer ID Application 身份签名，安装包的 SHA-256 见对应版本的 GitHub Release。
+### Mac 桌面端（Apple Silicon）
 
-## 运行依赖（`acpm-desktop` 与 `acpm`）
+> 系统要求：言墨本体需 Apple Silicon + macOS 14+；在本机运行 `AcpmRuntime` 需 Apple Silicon + macOS 15+（macOS 14 或不想本机跑模型，可直接看本节末尾的远程 / 在线 API 方式）。
 
-言墨软件本身不内置 Python 推理运行时或任何模型权重，本地推理与跨设备加密同步均由独立的 `acpm` 生态组件提供：
+1. **安装并启动 ACPM Desktop（`AcpmRuntime`）**
+   - 前往 [acpm-desktop Releases](https://github.com/Happenmass/acpm-desktop/releases/latest) 下载最新 Mac 安装包（`.dmg` / `.zip`），将 `AcpmRuntime.app` 拖入「应用程序」并打开。
+   - `AcpmRuntime` 启动后图标常驻在顶部**菜单栏**（默认不在程序坞显示），建议保持运行并可在其设置中开启登录自启。
 
-- **Mac 桌面端 → 依赖 [acpm-desktop（AcpmRuntime）](https://github.com/Happenmass/acpm-desktop)**（建议 `v0.1.0+`，面向 Apple Silicon / MLX）：
-  - 启动并保持 `AcpmRuntime` 运行，在其中准备好语音识别模型（`qwen3-asr-1.7b` / `qwen3-asr-0.6b`）、CPU VAD（`speech-vad-pyannote`）与本地文字模型（`yanmo-correct-4b-cot`）。
-  - 言墨默认通过 `~/Library/Application Support/acpm-desktop/runtime.json` 同机自动发现连接；也可在「设置 → AcpmRuntime 服务」配置局域网 `acpm.local` / 远程地址与 Bearer Token，或在「设置 → API 服务」为语音识别或文字处理单独开启兼容 OpenAI 的在线 API。
-- **Android 端 → 依赖 [acpm（Android AI SDK）](https://github.com/Happenmass/acpm) 与 `acpm-desktop`**：
-  - **本地端侧听写**依赖同签名的 `acpm` Android AI SDK（建议 `v0.1.2+`，支持高通 HTP 端侧 ASR 推理、热词/光标上下文提示及请求级失败诊断）；也支持连接局域网内的远程服务或开启在线文字 API。
-  - **跨设备加密同步**依赖局域网内运行的 `acpm-desktop`（`AcpmRuntime`）提供的端到端盲密文同步仓节点（mDNS / NSD 自动发现）。
+2. **在 `AcpmRuntime` 中安装模型**
+   - 点击菜单栏 `AcpmRuntime` 图标打开控制台，进入**「模型」**页按需下载（CPU 语音活动检测 `speech-vad-pyannote` 已随应用内置，开箱即用，无需手动安装）：
+
+   | 模型 ID | 用途 | 推荐程度 | 说明与建议内存 |
+   | --- | --- | --- | --- |
+   | `qwen3-asr-1.7b` 或 `qwen3-asr-0.6b` | 语音识别（流式听写） | **必装（二选一）** | 言墨默认选中 `1.7b`（高精度，推荐 24 GB+ 统一内存）；`0.6b` 轻量省内存（适合 16 GB 机型），改装后在言墨引导页或设置中切换下拉项即可 |
+   | `yanmo-correct-4b-cot`（或 `9b-cot`） | 本地自然整理与翻译 | **强烈推荐** | `4b` 约占 5 GB 统一内存（16 GB+ 推荐）；`9b` 适合 24 GB+；不装则直接写入识别原文，或改用在线文字 API |
+   | `sensevoice-small` | 中/英文双路复核（CPU ONNX） | 可选增强 | 约 230 MB、不占 GPU 显存，安装后 1.0.7+ 自动启用复核 |
+
+   > 提示：若已用 Hugging Face CLI 将上述权重拉取到默认缓存目录（`~/.cache/huggingface/hub/`），启动 `AcpmRuntime` 会自动识别就绪，无需重复下载。
+
+3. **安装并打开言墨**
+   - 从 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest)（或[下载页](https://happenmass.github.io/Yanmo/)）下载 `Yanmo-1.0.7-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」并打开。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
+   - 言墨默认通过 `~/Library/Application Support/acpm-desktop/runtime.json` 同机自动发现 `AcpmRuntime`，无需手填地址和密钥；若刚下载完模型，在引导页点击**「重新检测」**即可显示就绪。
+
+4. **授予权限并开始听写**
+   - 按首次引导提示，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 `言墨.app`，并在首次录音时允许麦克风权限。
+   - 在任意输入框按 **FN** 开始说话、再按一次结束即可落字（**FN + Shift** 口述翻译，**FN + 空格**划词翻译，**Esc** 取消）。
+
+- **不想在本机运行模型？** 打开言墨后在首次引导页点「跳过引导」，进入设置二选一：
+  - **连接局域网 / 远程 AcpmRuntime**：在「设置 → AcpmRuntime 服务」切换为「局域网 / 远程地址」，填写另一台 Mac 的地址（默认 `http://acpm.local:18790`）与 Bearer Token（在宿主 Mac 的 `AcpmRuntime` 菜单栏右键按住 `⌥` 点击复制 `⌥⌘C`，或在设置 `⌘,` 复制）。
+  - **使用在线 API**：在「设置 → API 服务」为语音识别或文字处理单独开启兼容 OpenAI 的在线接口。
+
+### Android 输入法（ARM64）
+
+> 系统要求：Android 9+、`arm64-v8a`；本地端侧听写依赖高通骁龙 NPU（已验证 SM8650 / SM8750 / SM8850 / SM8950 / SM8975，详见 [Qwen3-ASR 安卓 NPU 模型说明](docs/qwen3-asr-qnn-downloads.md)）。
+
+1. **安装言墨 Android**
+   - 前往 [android-v1.15.94-yanmo.25](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.25)（或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases) 最新 `android-v*` 版本）下载 `arm64-v8a` 正式签名 APK 并安装。
+
+2. **安装并配置 ACPM 安卓版（AI SDK）**
+   - 前往 [acpm Releases](https://github.com/Happenmass/acpm/releases/latest) 下载**与言墨同发布签名**的 `acpm` Android AI SDK APK（建议 `v0.1.3+`）并安装。
+   - 打开 AI SDK 控制台进入**「模型（Models）」**页，应用会自动识别手机骁龙芯片并推荐适配包，直接从魔搭 ModelScope 或 Hugging Face 在线下载 **Qwen3-ASR 0.6B**（约 0.97 GB，速度更快）或 **1.7B**（约 2.40 GB，精度更高）并自动校验。
+   - **开启关联启动（建议）**：部分系统（如荣耀等）在后台回收 AI SDK 进程后会拦截听写服务绑定，请在系统**「设置 → 应用启动管理 → AI SDK」**中改为手动管理并勾选**「允许关联启动」**。
+
+3. **启用键盘并授予麦克风权限**
+   - 打开「言墨」，在**「设置 → 语音输入」**中启用并选用**「言墨键盘」**，同时授予**麦克风权限**。
+   - 切到任意输入框，**长按空格**开始说话、松手即可通过本机高通 NPU 听写上屏（上滑取消；短按空格正常选词打字）。
+
+4. **按需开启自然整理与跨设备同步（可选）**
+   - **自然整理**：未配置时直接上屏识别原文；如需自动整理口语与 10 秒纠词学习，在**「设置 → 文字整理与纠正 → 文字 API」**填入兼容 OpenAI 的 **HTTPS** 服务根地址（如 `https://api.deepseek.com/v1`）、模型 ID 与 API Key，并打开「自然整理」。
+   - **Mac ↔ Android 端到端加密同步**：在同一局域网内保持 Mac 版 `AcpmRuntime`（[acpm-desktop](https://github.com/Happenmass/acpm-desktop)）运行，在言墨**「设置 → 跨设备同步 → 个人同步空间」**扫码配对即可通过 mDNS / NSD 自动发现并同步文稿、附件与词库。
+
+更多键盘布局、听写诊断与源码构建说明见 [言墨 Android 说明](android/README.md)。
+
+### 更新与签名校验
+
+从 0.4.6 起（Android 从 `yanmo.19` 起），可在「设置 → 软件更新」或言墨菜单中检查更新。确认后，言墨会下载并校验 GitHub 安装包（Mac 校验证书与 SHA-256，Android 校验 SHA-256 与同发布签名），完整退出后替换或调起系统安装器完成更新。Mac 正式版与原生录音桥接均使用团队 ID `299DDXTQH5` 的 Developer ID Application 身份签名，安装包的 SHA-256 见对应版本的 GitHub Release；Android 端言墨与 `acpm` AI SDK 需保持同一发布签名以允许跨应用调用本地语音服务。
 
 ## 主要功能
 

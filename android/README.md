@@ -53,7 +53,7 @@ Sound Software 的同签名 Binder 接口读取有明确长度的 WAV 描述符�
 
 言墨 Android 不在应用内捆绑语音模型权重或同步服务端，核心外部依赖如下：
 
-- **[acpm（Android AI SDK）](https://github.com/Happenmass/acpm)**（推荐 `v0.1.2+`）：提供高通 HTP 端侧本地听写与 Binder 推理服务，需使用与言墨一致的发布证书签名；支持 `asrHints` 热词/光标上下文提示及按请求 ID 对照的双端失败诊断（旧版 `0.1.1` 可基础本地听写）。
+- **[acpm（Android AI SDK）](https://github.com/Happenmass/acpm)**（推荐 `v0.1.3+`）：提供高通 HTP 端侧本地听写与 Binder 推理服务，需使用与言墨一致的发布证书签名；支持 `asrHints` 热词/光标上下文提示及按请求 ID 对照的双端失败诊断（旧版 `0.1.1` 可基础本地听写）。
 - **[acpm-desktop（AcpmRuntime）](https://github.com/Happenmass/acpm-desktop)**（推荐 `v0.1.0+`）：作为局域网 / 自建端到端加密同步仓节点，配合言墨「设置 → 跨设备同步」实现 Mac 与 Android 之间的文稿、音频/截屏附件及词库加密同步。
 
 ## 新增功能（`yanmo.23`）
