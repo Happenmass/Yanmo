@@ -10,11 +10,14 @@ import type {
   Language,
   Library,
   ManuscriptAttachments,
+  McpStatusSummary,
   NativeStatus,
   Page,
   RuntimeState,
   Settings,
   Shortcut,
+  SkillTargetId,
+  SkillTargetState,
   Stage,
   SyncStateSummary,
   TermGroup,
@@ -51,6 +54,7 @@ export interface MainWindowState {
   acpm: AcpmRuntimeInfo;
   acpmTokenSaved: boolean;
   sync?: SyncStateSummary;
+  mcp?: McpStatusSummary;
   native: NativeStatus;
   captureAction: Action | null;
   shortcutNotice: string;
@@ -159,6 +163,26 @@ export interface ActionMap {
     result: AcpmPairedDeviceDTO;
   };
   syncRevokeDevice: { args: { deviceId: string; hubId?: string }; result: { device_id: string; revoked_at_ms: number } };
+  mcpGetConfig: {
+    args: undefined;
+    result: {
+      bridgePath: string;
+      stdioConfigJson: string;
+      httpUrl?: string;
+      httpToken?: string;
+      knownApps: { appKey?: string; application: string; count: number }[];
+    };
+  };
+  mcpRotateToken: { args: undefined; result: { httpToken: string; httpUrl?: string } };
+  skillInspect: { args: undefined; result: SkillTargetState[] };
+  skillInstall: {
+    args: { targetId: SkillTargetId; force?: boolean };
+    result: { installed: boolean; needsConfirmation?: boolean; targets: SkillTargetState[] };
+  };
+  skillUninstall: {
+    args: { targetId: SkillTargetId; force?: boolean };
+    result: { uninstalled: boolean; needsConfirmation?: boolean; targets: SkillTargetState[] };
+  };
 }
 
 export type ActionName = keyof ActionMap;
@@ -190,6 +214,7 @@ export function toMainWindowState(state: AppState, libraryVersion: number, seq =
     acpm: state.acpm,
     acpmTokenSaved: state.acpmTokenSaved,
     ...(state.sync !== undefined ? { sync: state.sync } : {}),
+    ...(state.mcp !== undefined ? { mcp: state.mcp } : {}),
     native: state.native,
     captureAction: state.captureAction,
     shortcutNotice: state.shortcutNotice,

@@ -13,6 +13,7 @@ import {
   Manuscript,
   ManuscriptAttachments,
   manuscriptDate,
+  McpSettings,
   Settings,
   Term,
   TermGroup,
@@ -35,7 +36,7 @@ import {
 import { computeLexiconRecordKey, type SyncCollection } from './sync-crypto';
 import { HlcClock } from './sync-hlc';
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS manuscripts (
@@ -45,6 +46,8 @@ CREATE TABLE IF NOT EXISTS manuscripts (
   audio_opus BLOB,
   seconds REAL NOT NULL,
   application TEXT NOT NULL,
+  app_key TEXT,
+  app_category TEXT,
   original TEXT NOT NULL,
   asr_results TEXT NOT NULL,
   text TEXT NOT NULL,
@@ -102,6 +105,8 @@ function validateManuscript(item: Manuscript): void {
     || typeof item.text !== 'string'
     || typeof item.original !== 'string'
     || typeof item.application !== 'string'
+    || (item.appKey !== undefined && typeof item.appKey !== 'string')
+    || (item.appCategory !== undefined && typeof item.appCategory !== 'string')
     || typeof item.polished !== 'boolean'
     || (item.hasAudio !== undefined && typeof item.hasAudio !== 'boolean')
     || (item.audioWarning !== undefined && typeof item.audioWarning !== 'string')
@@ -204,7 +209,7 @@ export class LibraryStore {
       // A populated v0 database came from the unreleased SQLite prototype. It is
       // already authoritative: stale JSON must never overwrite committed rows.
       if (version === 0) {
-        if (populated) this.readDatabase(defaults, false);
+        if (populated) this.readDatabase(defaults, false, false);
         else this.readLegacy(defaults);
         this.writeDatabase(undefined, true);
       } else {
@@ -237,14 +242,30 @@ export class LibraryStore {
   }
 
   private migrateSavedSettings(defaults: Settings, raw: Record<string, unknown>): Settings {
-    const { llmModel: _oldLlm, asrModel: oldAsr, senseVoiceModel: _oldSv, modelSource: _oldSource, acpm: savedAcpm, ...rest } = raw;
+    const { llmModel: _oldLlm, asrModel: oldAsr, senseVoiceModel: _oldSv, modelSource: _oldSource, acpm: savedAcpm, mcp: savedMcp, ...rest } = raw;
     const acpm: AcpmSettings = savedAcpm && typeof savedAcpm === 'object' && !Array.isArray(savedAcpm)
       ? { ...defaults.acpm, ...(savedAcpm as Partial<AcpmSettings>) }
       : { ...defaults.acpm };
     if (!savedAcpm && typeof oldAsr === 'string' && oldAsr.toLowerCase().includes('0.6b')) {
       acpm.asrModel = 'qwen3-asr-0.6b';
     }
-    return { ...defaults, ...rest, acpm } as Settings;
+    const mcpRaw = savedMcp && typeof savedMcp === 'object' && !Array.isArray(savedMcp)
+      ? (savedMcp as Partial<McpSettings>)
+      : undefined;
+    const excludedApps = Array.isArray(mcpRaw?.excludedApps)
+      ? [...new Set(
+        mcpRaw.excludedApps
+          .filter((item): item is string => typeof item === 'string')
+          .map(item => item.trim())
+          .filter(item => item.length > 0 && item.length <= 200),
+      )].slice(0, 200)
+      : defaults.mcp.excludedApps;
+    const mcp: McpSettings = {
+      enabled: typeof mcpRaw?.enabled === 'boolean' ? mcpRaw.enabled : defaults.mcp.enabled,
+      allowScreenshots: typeof mcpRaw?.allowScreenshots === 'boolean' ? mcpRaw.allowScreenshots : defaults.mcp.allowScreenshots,
+      excludedApps,
+    };
+    return { ...defaults, ...rest, acpm, mcp } as Settings;
   }
 
   private readLegacy(defaults: Settings) {
@@ -261,19 +282,22 @@ export class LibraryStore {
     validateSettings(this.settings);
   }
 
-  private readDatabase(defaults: Settings, hasRecordingContext = true) {
+  private readDatabase(defaults: Settings, hasRecordingContext = true, hasAppMetadata = true) {
     const db = this.openDatabase();
     const saved: Record<string, unknown> = {};
     for (const row of db.prepare('SELECT key, value FROM settings WHERE key != ?').all(STATISTICS_START)) saved[String(row.key)] = JSON.parse(String(row.value));
     this.settings = this.migrateSavedSettings(defaults, saved);
     validateSettings(this.settings);
     const endedAt = hasRecordingContext ? 'recording_ended_at_ms' : 'NULL AS recording_ended_at_ms';
-    const rows = db.prepare(`SELECT id, date, length(audio_opus) > 0 AS has_audio, seconds, application, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, ${endedAt} FROM manuscripts ORDER BY date DESC`).all();
+    const appMeta = hasAppMetadata ? 'app_key, app_category' : 'NULL AS app_key, NULL AS app_category';
+    const rows = db.prepare(`SELECT id, date, length(audio_opus) > 0 AS has_audio, seconds, application, ${appMeta}, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, ${endedAt} FROM manuscripts ORDER BY date DESC`).all();
     this.library = parseLibrary({
       manuscripts: rows.map(row => ({
         id: row.id, date: row.date, original: row.original, text: row.text,
         seconds: row.seconds, application: row.application, polished: row.polished === 1,
         asrResults: JSON.parse(String(row.asr_results)),
+        ...(row.app_key ? { appKey: String(row.app_key) } : {}),
+        ...(row.app_category ? { appCategory: String(row.app_category) } : {}),
         ...(row.user_edited === 1 ? { userEdited: true } : {}),
         ...(row.delivery_note ? { deliveryNote: row.delivery_note } : {}),
         ...(row.audio_warning ? { audioWarning: row.audio_warning } : {}),
@@ -383,12 +407,15 @@ export class LibraryStore {
   private upsertManuscriptRow(db: DatabaseSync, item: Manuscript, media?: ManuscriptMedia) {
     const attachments = media?.id === item.id ? media : undefined;
     db.prepare(`
-      INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, app_key, app_category, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         date=excluded.date, occurred_at=excluded.occurred_at,
         audio_opus=COALESCE(excluded.audio_opus, manuscripts.audio_opus),
-        seconds=excluded.seconds, application=excluded.application, original=excluded.original,
+        seconds=excluded.seconds, application=excluded.application,
+        app_key=COALESCE(excluded.app_key, manuscripts.app_key),
+        app_category=COALESCE(excluded.app_category, manuscripts.app_category),
+        original=excluded.original,
         asr_results=excluded.asr_results, text=excluded.text, polished=excluded.polished,
         user_edited=excluded.user_edited, delivery_note=excluded.delivery_note, audio_warning=excluded.audio_warning,
         recording_ended_at_ms=COALESCE(excluded.recording_ended_at_ms, manuscripts.recording_ended_at_ms),
@@ -400,6 +427,8 @@ export class LibraryStore {
       attachments?.audioData ?? null,
       item.seconds,
       item.application,
+      item.appKey ?? null,
+      item.appCategory ?? null,
       item.original,
       JSON.stringify(item.asrResults || []),
       item.text,
@@ -794,7 +823,41 @@ export class LibraryStore {
     if (version < 5) {
       db.exec(SYNC_SCHEMA_SQL);
     }
+    if (version < 6) {
+      const cols = new Set(db.prepare('PRAGMA table_info(manuscripts)').all().map(c => String(c.name)));
+      if (!cols.has('app_key')) db.exec('ALTER TABLE manuscripts ADD COLUMN app_key TEXT');
+      if (!cols.has('app_category')) db.exec('ALTER TABLE manuscripts ADD COLUMN app_category TEXT');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_manuscripts_date ON manuscripts(date DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_manuscripts_app_date ON manuscripts(application, date DESC);
+        CREATE VIRTUAL TABLE IF NOT EXISTS manuscripts_fts USING fts5(
+          text, original,
+          content='manuscripts', content_rowid='rowid',
+          tokenize='trigram'
+        );
+        CREATE TRIGGER IF NOT EXISTS manuscripts_fts_ai AFTER INSERT ON manuscripts BEGIN
+          INSERT INTO manuscripts_fts(rowid, text, original)
+          VALUES (new.rowid, new.text, new.original);
+        END;
+        CREATE TRIGGER IF NOT EXISTS manuscripts_fts_ad AFTER DELETE ON manuscripts BEGIN
+          INSERT INTO manuscripts_fts(manuscripts_fts, rowid, text, original)
+          VALUES ('delete', old.rowid, old.text, old.original);
+        END;
+        CREATE TRIGGER IF NOT EXISTS manuscripts_fts_au AFTER UPDATE OF text, original ON manuscripts BEGIN
+          INSERT INTO manuscripts_fts(manuscripts_fts, rowid, text, original)
+          VALUES ('delete', old.rowid, old.text, old.original);
+          INSERT INTO manuscripts_fts(rowid, text, original)
+          VALUES (new.rowid, new.text, new.original);
+        END;
+        INSERT INTO manuscripts_fts(manuscripts_fts) VALUES('rebuild');
+      `);
+    }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
+
+  /** Exposes the shared WAL database connection for read-only query services. */
+  getReadDatabase(): DatabaseSync | undefined {
+    return this.error ? undefined : this.openDatabase();
   }
 
   recordAppInput(event: AppInputEvent) {
@@ -988,13 +1051,15 @@ export class LibraryStore {
           }
           validateManuscript(item);
           db.prepare(`
-            INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
-            VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            INSERT INTO manuscripts (id, date, occurred_at, audio_opus, seconds, application, app_key, app_category, original, asr_results, text, polished, user_edited, delivery_note, audio_warning, recording_ended_at_ms, screenshot_image)
+            VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
             ON CONFLICT(id) DO UPDATE SET
               date=excluded.date,
               occurred_at=excluded.occurred_at,
               seconds=excluded.seconds,
               application=excluded.application,
+              app_key=COALESCE(excluded.app_key, manuscripts.app_key),
+              app_category=COALESCE(excluded.app_category, manuscripts.app_category),
               original=excluded.original,
               asr_results=excluded.asr_results,
               text=excluded.text,
@@ -1009,6 +1074,8 @@ export class LibraryStore {
             manuscriptDate(item.date).toISOString(),
             item.seconds,
             item.application,
+            item.appKey ?? null,
+            item.appCategory ?? null,
             item.original,
             JSON.stringify(item.asrResults || []),
             item.text,

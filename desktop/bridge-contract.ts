@@ -1,4 +1,4 @@
-import type { Action, Destination, NativeStatus, Shortcut } from './shared';
+import type { Action, Destination, NativeStatus, RenderedScreenshot, ScreenshotCrop, ScreenshotDetail, Shortcut } from './shared';
 
 export interface ShortcutBindingPayload {
   action: Action;
@@ -79,6 +79,14 @@ export interface BridgeCommandMap {
   'audio.delete': { args: { path: string }; result: { ok?: boolean } | undefined };
   'screenshot.encode': { args: { png: string }; result: { avif?: string } };
   'screenshot.preview': { args: { avif: string }; result: { png?: string } };
+  'screenshot.render': {
+    args: {
+      imageBase64: string;
+      detail: ScreenshotDetail;
+      crop?: ScreenshotCrop;
+    };
+    result: RenderedScreenshot;
+  };
   quit: { args: Record<string, never>; result: undefined };
 }
 

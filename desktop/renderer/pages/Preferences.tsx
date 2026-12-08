@@ -24,6 +24,7 @@ import {
   textModelChoices,
 } from '../components/Brand';
 import { SyncSection } from '../SyncSection';
+import { AgentAccessSection } from '../AgentAccessSection';
 
 function AcpmSection({ state }: { state: MainWindowState }) {
   const { settings, acpm } = state;
@@ -221,6 +222,7 @@ export function Preferences({ state }: { state: MainWindowState }) {
         </PreferenceSection>
         <AcpmSection state={state} />
         <SyncSection state={state} />
+        <AgentAccessSection state={state} />
         <PreferenceSection title="API 服务">
           <p className="fine-print">可按需为语音识别或文字处理单独切换为兼容 OpenAI 的在线 API；未启用时默认使用 AcpmRuntime。文字请求可包含转写和已启用的光标上下文。语音写入后 25 秒内按 Enter（或 Command + Enter），当前输入框的可读正文可能与上一段口述一起交给同一文字服务提取词条。只有启用在线语音识别时才会发送音频和热词。API Key 加密保存。</p>
           {(Object.keys(CAPABILITIES) as Capability[]).map(capability => <OnlineSetting key={capability} capability={capability} state={state} />)}

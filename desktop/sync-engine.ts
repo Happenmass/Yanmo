@@ -60,6 +60,8 @@ export interface ManuscriptSyncPayload {
   recording_ended_at_ms: number | null;
   seconds: number;
   application: string;
+  app_key?: string | null;
+  app_category?: string | null;
   original: string;
   asr_results: ASRResult[];
   text: string;
@@ -106,6 +108,8 @@ const KNOWN_MANUSCRIPT_KEYS = new Set([
   'recording_ended_at_ms',
   'seconds',
   'application',
+  'app_key',
+  'app_category',
   'original',
   'asr_results',
   'text',
@@ -668,6 +672,8 @@ export function mergeManuscriptState(
     application: String(remote.payload.application ?? ''),
     polished: Boolean(remote.payload.polished),
     asrResults,
+    ...(typeof remote.payload.app_key === 'string' && remote.payload.app_key ? { appKey: remote.payload.app_key } : {}),
+    ...(typeof remote.payload.app_category === 'string' && remote.payload.app_category ? { appCategory: remote.payload.app_category } : {}),
     ...(remote.payload.user_edited ? { userEdited: true } : {}),
     ...(typeof remote.payload.delivery_note === 'string' && remote.payload.delivery_note ? { deliveryNote: remote.payload.delivery_note } : {}),
     ...(typeof remote.payload.audio_warning === 'string' && remote.payload.audio_warning ? { audioWarning: remote.payload.audio_warning } : {}),
@@ -852,6 +858,8 @@ export class SyncEngine {
       recording_ended_at_ms: item.recordingEndedAtMs ?? null,
       seconds: item.seconds,
       application: item.application,
+      ...(item.appKey ? { app_key: item.appKey } : {}),
+      ...(item.appCategory ? { app_category: item.appCategory } : {}),
       original: item.original,
       asr_results: item.asrResults ?? [],
       text: item.text,
@@ -1205,6 +1213,7 @@ export class SyncEngine {
     manuscriptId: string,
     hubId?: string,
     signal?: AbortSignal,
+    kinds: ReadonlyArray<'audio' | 'screenshot'> = ['audio', 'screenshot'],
   ): Promise<ManuscriptAttachments> {
     const current = this.store.getAttachments(manuscriptId);
     const space = this.ensureConfigured();
@@ -1214,8 +1223,10 @@ export class SyncEngine {
     const audioRef = entry?.meta.audioBlob as SyncBlobRef | null | undefined;
     const screenshotRef = entry?.meta.screenshotBlob as SyncBlobRef | null | undefined;
 
-    const needAudio = !current.audio?.byteLength && Boolean(audioRef?.blob_id);
-    const needScreenshot = !current.screenshot?.byteLength && Boolean(screenshotRef?.blob_id);
+    const wantAudio = kinds.includes('audio');
+    const wantScreenshot = kinds.includes('screenshot');
+    const needAudio = wantAudio && !current.audio?.byteLength && Boolean(audioRef?.blob_id);
+    const needScreenshot = wantScreenshot && !current.screenshot?.byteLength && Boolean(screenshotRef?.blob_id);
     if (!needAudio && !needScreenshot) return current;
 
     let localDisc: AcpmDiscovery | null = null;

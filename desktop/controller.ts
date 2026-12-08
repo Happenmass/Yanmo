@@ -12,11 +12,13 @@ import {
   defaultAcpmInfo,
   defaultSettings,
   Destination,
+  inferAppCategoryFromKey,
   isTermGroup,
   Language,
   LANGUAGES,
   Manuscript,
   NativeStatus,
+  normalizeAppKey,
   Page,
   resolveEffectiveStyle,
   SECONDARY_ASR_MODEL,
@@ -659,7 +661,7 @@ export class Controller extends EventEmitter {
     text: string,
     processed: boolean,
     matches?: Set<string>,
-    overrides?: { application?: string; deliveryNote?: string },
+    overrides?: { application?: string; appKey?: string; appCategory?: string; deliveryNote?: string },
   ) {
     this.state.draft = text;
     this.state.original = task.original;
@@ -668,6 +670,17 @@ export class Controller extends EventEmitter {
     this.userEdited = !!task.userText;
     if (task.settings.keepHistory) {
       const existing = this.store.library.manuscripts.find(value => value.id === task.manuscriptID);
+      const overrideKey = normalizeAppKey(overrides?.appKey);
+      const startKey = normalizeAppKey(task.destination.appKey);
+      const appKey = overrideKey ?? startKey ?? existing?.appKey;
+      const switchedTarget = Boolean(
+        (overrideKey && startKey && overrideKey.toLowerCase() !== startKey.toLowerCase())
+        || (overrides?.application && task.destination.name && overrides.application !== task.destination.name),
+      );
+      const appCategory = overrides?.appCategory
+        || inferAppCategoryFromKey(appKey)
+        || (switchedTarget ? 'general' : task.destination.category)
+        || existing?.appCategory;
       const item: Manuscript = {
         ...existing,
         id: task.manuscriptID,
@@ -676,6 +689,8 @@ export class Controller extends EventEmitter {
         text,
         seconds: this.state.seconds,
         application: overrides?.application || task.destination.name || '言墨文稿',
+        ...(appKey ? { appKey } : {}),
+        ...(appCategory ? { appCategory } : {}),
         polished: processed,
         asrResults: structuredClone(task.asrResults),
         userEdited: this.userEdited,
@@ -745,6 +760,7 @@ export class Controller extends EventEmitter {
         this.state.destinationName = appName;
         this.saveTask(task, result.text!, result.processed === true, matches, {
           application: appName,
+          appKey: task.session.streamAppKey || task.destination.appKey,
           deliveryNote: '已向当前输入位置发送一次粘贴。',
         });
         this.state.stage = 'idle';
@@ -783,6 +799,7 @@ export class Controller extends EventEmitter {
           if (response.name) this.state.destinationName = response.name;
           this.saveTask(task, result.text!, result.processed === true, matches, {
             application: response.name || task.destination.name || '言墨文稿',
+            appKey: response.appKey || task.destination.appKey,
             deliveryNote: response.message || '已向当前输入位置发送一次粘贴。',
           });
           this.state.stage = 'idle';

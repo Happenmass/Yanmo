@@ -77,7 +77,8 @@ final class Bridge {
             if destinations.count >= 32 { destinations.removeAll() }
             let id = UUID().uuidString
             destinations[id] = target
-            return ["id": id, "name": target.name, "category": target.category(readContext: context), "before": target.before,
+            let appKey = target.application.bundleIdentifier ?? "name:\(target.name)"
+            return ["id": id, "name": target.name, "appKey": appKey, "category": target.category(readContext: context), "before": target.before,
                     "after": target.after, "secure": target.secure]
         }
         let attempts = max(1, maxAttempts)
@@ -170,21 +171,6 @@ final class Bridge {
         try AudioArchiver.encodeFLAC(wavData: data)
     }
 
-    private nonisolated static func transcodeScreenshot(_ encoded: String, to format: String) -> String? {
-        guard let input = Data(base64Encoded: encoded),
-              let source = CGImageSourceCreateWithData(input as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        let isAVIF = format == "public.avif"
-        // ImageIO's odd-sized AVIF output can render transparent in Chromium.
-        if isAVIF && !(image.width.isMultiple(of: 2) && image.height.isMultiple(of: 2)) { return nil }
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, format as CFString, 1, nil) else { return nil }
-        let options = isAVIF ? [kCGImageDestinationLossyCompressionQuality: 0.60] as CFDictionary : nil
-        CGImageDestinationAddImage(destination, image, options)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return output.base64EncodedString()
-    }
-
     func handle(_ message: [String: Any]) async {
         let id = message["id"] as? String ?? ""
         let args = message["args"] as? [String: Any] ?? [:]
@@ -257,13 +243,16 @@ final class Bridge {
                 let transcript = args["transcript"] as? String
                 let inputEventID = args["inputEventId"] as? String
                 let characterCount = args["characterCount"] as? Int
+                var dispatchedAppKey: String?
                 let writing = Task { [self] in
                     try await InputDestination.pasteAtCurrentFocus(text) { application in
+                        let appKey = application.bundleIdentifier ?? "name:\(application.localizedName ?? "当前应用")"
+                        dispatchedAppKey = appKey
                         if let inputEventID, let characterCount {
                             let name = application.localizedName ?? "当前应用"
                             self.send(["event": "inputDispatched", "eventId": inputEventID,
                                        "occurredAtMs": Int64(Date().timeIntervalSince1970 * 1000),
-                                       "appName": name, "appKey": application.bundleIdentifier ?? "name:\(name)",
+                                       "appName": name, "appKey": appKey,
                                        "characters": characterCount, "confirmed": false])
                         }
                         guard let observationID else { return }
@@ -280,6 +269,7 @@ final class Bridge {
                 catch { correction?.stop(); correction = nil; throw error }
                 result = ["delivery": "attempted_unverified", "name": name, "dispatchReported": inputEventID != nil && characterCount != nil,
                           "message": "已向写入时的前台输入位置发送一次粘贴。"]
+                if let dispatchedAppKey { result["appKey"] = dispatchedAppKey }
             case "record.start":
                 correction?.stop(); correction = nil; lastRecording = nil
                 let generation = UUID(); recordingGeneration = generation
@@ -379,14 +369,16 @@ final class Bridge {
                 result = ["audioBase64": encodedFLAC]
             case "screenshot.encode":
                 if let png = args["png"] as? String {
-                    let encoded = await Task.detached(priority: .utility) { Self.transcodeScreenshot(png, to: "public.avif") }.value
+                    let encoded = await Task.detached(priority: .utility) { ScreenshotRenderer.encodeAVIF(pngBase64: png) }.value
                     if let encoded { result = ["avif": encoded] }
                 }
             case "screenshot.preview":
                 if let avif = args["avif"] as? String {
-                    let decoded = await Task.detached(priority: .utility) { Self.transcodeScreenshot(avif, to: "public.png") }.value
+                    let decoded = await Task.detached(priority: .utility) { ScreenshotRenderer.decodePNG(avifBase64: avif) }.value
                     if let decoded { result = ["png": decoded] }
                 }
+            case "screenshot.render":
+                result = try await ScreenshotRenderer.parseAndRender(args: args)
             case "audio.import": result = try await normalizedAudio(args["path"] as? String ?? "")
             case "audio.delete":
                 let url = URL(fileURLWithPath: args["path"] as? String ?? "")
@@ -406,6 +398,11 @@ final class Bridge {
         for url in audioFiles { try? FileManager.default.removeItem(at: url) }
         audioFiles.removeAll(); destinations.removeAll()
     }
+}
+
+if CommandLine.arguments.contains("--mcp") {
+    McpStdioProxy.run()
+    exit(0)
 }
 
 let application = NSApplication.shared

@@ -47,6 +47,13 @@
           "correction-terms.txt",
           "polish-styles.json"
         ]
+      },
+      {
+        "from": "skill",
+        "to": "skill",
+        "filter": [
+          "yanmo-history/**"
+        ]
       }
     ],
     "mac": {

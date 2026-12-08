@@ -171,3 +171,15 @@ button.calendar-day:hover{box-shadow:inset 0 0 0 1px var(--red)}
 .sync-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px}
 .sync-self{font-size:11px;color:var(--muted)}
 .sync-hub-editor{margin-bottom:10px}
+.agent-last-call{font-size:11px;color:var(--muted)}
+.agent-tag-warn{border:1px dashed var(--ochre);color:var(--ochre)}
+.agent-app-chips,.agent-excluded-list{display:flex;flex-wrap:wrap;gap:7px}
+.agent-chip{font-size:11px;padding:3px 9px;border:1px solid var(--line);border-radius:2px;color:var(--muted);background:transparent}
+.agent-chip:hover{color:var(--ink);border-color:#23262a66}
+.agent-chip.active{color:var(--red);border-color:var(--red);background:#a8402f0d}
+.agent-tag-remove{margin-left:5px;color:var(--muted);padding:0 1px;font-size:11px;line-height:1}
+.agent-tag-remove:hover{color:var(--red)}
+.agent-add-row{display:flex;align-items:center;gap:12px}
+.agent-add-row>input{flex:1;font-size:11px}
+.agent-skill-row{grid-template-columns:minmax(180px,1fr) auto auto}
+.agent-pre{margin:0;white-space:pre-wrap}

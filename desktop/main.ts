@@ -9,6 +9,7 @@ import { NativeBridge } from './processes';
 import { InferenceService } from './inference';
 import { toMainWindowState, toOverlayWindowState, toTranslationWindowState } from './ipc-contract';
 import { createIpcRouter } from './ipc-router';
+import { McpHost } from './mcp-host';
 import { LibraryStore } from './store';
 import { SyncEngine } from './sync-engine';
 import { FileKnownHubStore, SyncPairingService, type SyncSecretsRecord, type SyncSecretStore } from './sync-pairing';
@@ -23,6 +24,7 @@ let trayMenu: Menu | undefined;
 let controller: Controller;
 let syncPairing: SyncPairingService;
 let syncEngine: SyncEngine;
+let mcpHost: McpHost;
 let quitting = false;
 let initialized = false;
 let trayState = '';
@@ -268,6 +270,7 @@ function writeStoredKeys(keys: Partial<Record<SecretKey, string>>) {
 function onlineKeysFrom(keys: Partial<Record<SecretKey, string>>): Partial<Record<Capability, string>> {
   return { ...(keys.asr ? { asr: keys.asr } : {}), ...(keys.text ? { text: keys.text } : {}) };
 }
+const resolveBridgePath = () => (app.isPackaged ? join(root, 'native/YanmoBridge') : join(root, '.build/release/YanmoBridge'));
 const syncIdentityPath = () => join(dataDirectory, 'sync-identity.json');
 const safeStorageSyncSecretStore: SyncSecretStore = {
   load(): SyncSecretsRecord | null {
@@ -419,6 +422,11 @@ const routeAction = createIpcRouter({
     lastDiscoveredHubIds = matched;
     lastSpoofedHubIds = spoofed;
   },
+  mcpGetConfig: () => mcpHost.getConfig(),
+  mcpRotateToken: () => mcpHost.rotateToken(),
+  skillInspect: () => mcpHost.inspectSkills(),
+  skillInstall: (targetId, force) => mcpHost.installSkill(targetId, force),
+  skillUninstall: (targetId, force) => mcpHost.uninstallSkill(targetId, force),
 });
 ipcMain.handle('yanmo:state', event => { authorize(event.sender.id, event.senderFrame?.url); return controller?.state ?? null; });
 ipcMain.handle('yanmo:mainState', event => {
@@ -496,7 +504,7 @@ function canRequestScreenRecording() {
 
 app.whenReady().then(async () => {
   if (process.platform !== 'darwin') throw new Error('言墨桌面端目前仅支持 macOS。');
-  const bridgePath = app.isPackaged ? join(root, 'native/YanmoBridge') : join(root, '.build/release/YanmoBridge');
+  const bridgePath = resolveBridgePath();
   if (!existsSync(bridgePath)) throw new Error('缺少系统桥接，请重新构建言墨。');
   const native = new NativeBridge(bridgePath);
   await native.start();
@@ -551,11 +559,44 @@ app.whenReady().then(async () => {
   } catch { /* Sync remains unconfigured if keychain is unavailable. */ }
   store.onLocalPersisted = () => scheduleBackgroundSync(3000);
   refreshSyncState();
+  mcpHost = new McpHost({
+    dataDirectory,
+    appVersion: app.getVersion(),
+    resolveBridgePath,
+    resolveBundledSkillDir: () => join(root, 'skill', 'yanmo-history'),
+    isStoreHealthy: () => !store.error,
+    shouldPushLastCall: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && controller.state.page === 'settings'),
+    onStatusChanged: status => {
+      controller.state.mcp = status;
+      controller.changed();
+    },
+    queryDeps: {
+      getDb: () => store.getReadDatabase(),
+      getSettings: () => controller.state.settings,
+      getLibraryVersion: () => store.libraryVersion,
+      getSyncInfo: () => {
+        const sync = controller.state.sync;
+        const lastSyncAtMs = sync?.knownHubs.reduce<number | undefined>((max, h) => (
+          h.lastSyncAtMs && (!max || h.lastSyncAtMs > max) ? h.lastSyncAtMs : max
+        ), undefined);
+        return { enabled: Boolean(sync?.enabled), knownHubsCount: sync?.knownHubs.length ?? 0, ...(lastSyncAtMs ? { lastSyncAtMs } : {}) };
+      },
+      fetchRemoteAttachments: id => syncEngine.ensureManuscriptAttachments(id, undefined, undefined, ['screenshot']),
+      renderScreenshot: async (raw, opts) => native.call('screenshot.render', {
+        imageBase64: Buffer.from(raw).toString('base64'),
+        detail: opts.detail,
+        ...(opts.crop ? { crop: opts.crop } : {}),
+      }),
+    },
+  });
   controller.on('state', broadcast);
   controller.on('meter', value => { if (overlay && !overlay.isDestroyed()) overlay.webContents.send('yanmo:meter', value); });
   controller.on('reveal', reveal);
   controller.on('translationShow', () => { translation.showInactive(); });
-  controller.on('preferences', () => updateDock(mainWindow?.isVisible() ?? false));
+  controller.on('preferences', nextSettings => {
+    updateDock(mainWindow?.isVisible() ?? false);
+    if (nextSettings?.mcp) void mcpHost.reconcile(nextSettings.mcp);
+  });
   await createWindows();
   const icon = nativeImage.createFromPath(join(__dirname, 'tray.png'));
   icon.setTemplateImage(true);
@@ -584,6 +625,7 @@ app.whenReady().then(async () => {
     { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { label: '打开言墨', click: reveal }] },
   ]));
   await controller.initialize();
+  await mcpHost.reconcile(controller.state.settings.mcp);
   try {
     if (!store.error) store.gcExpiredTombstones();
   } catch { /* Tombstone GC stays best-effort on startup. */ }
@@ -606,5 +648,11 @@ app.on('before-quit', event => {
   event.preventDefault(); quitting = true;
   if (syncDebounceTimer) { clearTimeout(syncDebounceTimer); syncDebounceTimer = undefined; }
   if (syncPeriodicTimer) { clearInterval(syncPeriodicTimer); syncPeriodicTimer = undefined; }
-  if (controller) void controller.shutdown().finally(() => app.exit(0)); else app.exit(0);
+  void Promise.resolve()
+    .then(() => mcpHost?.stop())
+    .catch(() => {})
+    .finally(() => {
+      if (controller) void controller.shutdown().finally(() => app.exit(0));
+      else app.exit(0);
+    });
 });

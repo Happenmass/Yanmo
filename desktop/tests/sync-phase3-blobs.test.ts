@@ -120,6 +120,12 @@ test('大附件密文上传秒传去重、按需拉取缓存与 inference-only �
     assert.equal(android.store.library.manuscripts.length, 1);
     assert.deepEqual(android.store.getAttachments(item.id), {});
 
+    // 3.5 选择性按 kinds=['screenshot'] 拉取：只下载截屏，不拉取录音
+    const shotOnly = await android.engine.ensureManuscriptAttachments(item.id, hub.hubInstanceId, undefined, ['screenshot']);
+    assert.equal(shotOnly.audio, undefined);
+    assert.deepEqual(Buffer.from(shotOnly.screenshot!), screenshotBytes);
+    assert.equal(android.store.getAttachments(item.id).audio, undefined);
+
     // 4. 按需拉取并缓存至本地 SQLite（不推进本地 HLC）
     const hlcBefore = android.store.getSyncEntry('manuscript', item.id)!.versionHlc;
     const fetched = await android.engine.ensureManuscriptAttachments(item.id, hub.hubInstanceId);

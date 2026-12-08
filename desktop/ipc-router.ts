@@ -2,7 +2,7 @@ import { app, clipboard, dialog, type BrowserWindow, type WebContents } from 'el
 import { writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import type { Controller } from './controller';
-import type { ActionName, GuideAnchorRect } from './ipc-contract';
+import type { ActionMap, ActionName, GuideAnchorRect } from './ipc-contract';
 import {
   ACTIONS,
   type Action,
@@ -10,10 +10,12 @@ import {
   type Capability,
   CAPABILITIES,
   cocoaNow,
+  isSkillTargetId,
   type Language,
   type Page,
   type Settings,
   type Shortcut,
+  type SkillTargetId,
 } from './shared';
 import type { AcpmScope } from './acpm-transport';
 import type { SyncEngine } from './sync-engine';
@@ -38,6 +40,11 @@ export interface IpcRouterDeps {
   canRequestScreenRecording: () => boolean;
   refreshSyncState: () => void;
   setDiscoveredHubs: (matched: string[], spoofed: string[]) => void;
+  mcpGetConfig: () => ActionMap['mcpGetConfig']['result'];
+  mcpRotateToken: () => ActionMap['mcpRotateToken']['result'];
+  skillInspect: () => ActionMap['skillInspect']['result'];
+  skillInstall: (targetId: SkillTargetId, force?: boolean) => ActionMap['skillInstall']['result'];
+  skillUninstall: (targetId: SkillTargetId, force?: boolean) => ActionMap['skillUninstall']['result'];
 }
 
 const syncDeviceName = () => hostname() || '言墨 Mac';
@@ -84,8 +91,8 @@ export function createIpcRouter(deps: IpcRouterDeps) {
     const controller = deps.getController();
     if (!controller || deps.isQuitting()) throw new Error('请等待言墨启动或退出完成。');
     const mainWindow = deps.getMainWindow();
-    if (action.startsWith('sync') && sender !== mainWindow?.webContents) {
-      throw new Error('同步设置操作仅限在主窗口中执行。');
+    if ((action.startsWith('sync') || action.startsWith('mcp') || action.startsWith('skill')) && sender !== mainWindow?.webContents) {
+      throw new Error('同步与 Agent 设置操作仅限在主窗口中执行。');
     }
 
     const syncPairing = deps.getSyncPairing()!;
@@ -308,6 +315,18 @@ export function createIpcRouter(deps: IpcRouterDeps) {
       case 'syncRevokeDevice':
         if (typeof value?.deviceId !== 'string' || !value.deviceId.trim()) throw new Error('缺少设备 ID。');
         return await syncPairing.revokeDevice(value.deviceId.trim(), typeof value?.hubId === 'string' && value.hubId.trim() ? value.hubId.trim() : undefined);
+      case 'mcpGetConfig':
+        return deps.mcpGetConfig();
+      case 'mcpRotateToken':
+        return deps.mcpRotateToken();
+      case 'skillInspect':
+        return deps.skillInspect();
+      case 'skillInstall':
+        if (!value || !isSkillTargetId(value.targetId)) throw new Error('无效的 Skill 安装目标。');
+        return deps.skillInstall(value.targetId, value.force === true);
+      case 'skillUninstall':
+        if (!value || !isSkillTargetId(value.targetId)) throw new Error('无效的 Skill 卸载目标。');
+        return deps.skillUninstall(value.targetId, value.force === true);
       default: throw new Error('未知的言墨操作。');
     }
   };

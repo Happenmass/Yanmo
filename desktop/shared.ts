@@ -1,4 +1,5 @@
 import polishStyles from '../engine/polish-styles.json';
+import appCategories from '../contracts/app-categories.json';
 
 export type Action = 'dictation' | 'voiceTranslation' | 'selectionTranslation';
 export type Language = 'en' | 'zh-Hans' | 'ja' | 'de';
@@ -37,7 +38,52 @@ export function shiftLocalDay(day: string, amount: number) {
 }
 export interface Shortcut { keyCode: number; modifiers: number; keyLabel: string; modifierKeys?: number[] }
 export interface ASRResult { engine_name: string; transcript: string; language?: string | null; language_source?: 'detected' | 'forced' | 'unknown' }
-export interface Manuscript { id: string; date: number; recordingEndedAtMs?: number; original: string; text: string; seconds: number; application: string; polished: boolean; deliveryNote?: string; asrResults?: ASRResult[]; userEdited?: boolean; hasAudio?: boolean; audioWarning?: string }
+export interface Manuscript { id: string; date: number; recordingEndedAtMs?: number; original: string; text: string; seconds: number; application: string; appKey?: string; appCategory?: string; polished: boolean; deliveryNote?: string; asrResults?: ASRResult[]; userEdited?: boolean; hasAudio?: boolean; audioWarning?: string }
+export interface McpSettings {
+  enabled: boolean;
+  allowScreenshots: boolean;
+  excludedApps: string[];
+}
+export interface McpLastCall {
+  atMs: number;
+  tool: string;
+  ok: boolean;
+}
+export interface McpStatusSummary {
+  running: boolean;
+  url?: string;
+  port?: number;
+  error?: string;
+  lastCall?: McpLastCall;
+}
+export const DEFAULT_MCP_PORT = 18792;
+export const SKILL_TARGET_IDS = ['agents', 'claude', 'gemini'] as const;
+export type SkillTargetId = (typeof SKILL_TARGET_IDS)[number];
+export const isSkillTargetId = (value: unknown): value is SkillTargetId =>
+  typeof value === 'string' && (SKILL_TARGET_IDS as readonly string[]).includes(value);
+export type SkillInstallStatus = 'not_installed' | 'up_to_date' | 'outdated' | 'custom_modified';
+export interface SkillTargetState {
+  id: SkillTargetId;
+  label: string;
+  targetDir: string;
+  status: SkillInstallStatus;
+  installedVersion?: string;
+}
+export type ScreenshotDetail = 'thumbnail' | 'standard' | 'full';
+export interface ScreenshotCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface RenderedScreenshot {
+  dataBase64: string;
+  mimeType: 'image/jpeg' | 'image/png';
+  originalWidth: number;
+  originalHeight: number;
+  width: number;
+  height: number;
+}
 export interface ManuscriptAttachments {
   audio?: Uint8Array;
   screenshot?: Uint8Array;
@@ -94,9 +140,10 @@ export interface Settings {
   voiceTarget: Language; selectionTarget: Language; shortcuts: Record<Action, Shortcut[]>;
   // Opt-in OpenAI-compatible endpoints; API keys live encrypted in the main process, never here.
   online: Record<Capability, OnlineEndpoint>;
+  mcp: McpSettings;
 }
 // Recording-start context/selection only. Insertion resolves current focus later.
-export interface Destination { id?: string; name?: string; category?: string; before?: string; after?: string; secure?: boolean }
+export interface Destination { id?: string; name?: string; appKey?: string; category?: string; before?: string; after?: string; secure?: boolean }
 export interface NativeStatus { accessibility: boolean; eventTap: boolean; microphone: number; devices: { id: string; name: string }[] }
 export interface Translation { source: string; result: string; language: Language; loading: boolean; error: string }
 export type RuntimeStatus = 'checking' | 'acpm-disconnected' | 'models-pending' | 'asr-ready' | 'ready';
@@ -130,6 +177,7 @@ export interface AppState {
   seconds: number; level: number; destinationName: string; checking: boolean; modelsChecked: boolean; overlayVisible: boolean;
   acpm: AcpmRuntimeInfo; acpmTokenSaved: boolean;
   sync?: SyncStateSummary;
+  mcp?: McpStatusSummary;
   native: NativeStatus;
   translation: Translation; captureAction: Action | null; shortcutNotice: string; launchAtLogin: boolean;
   onlineKeys: Record<Capability, boolean>; runtime: RuntimeState;
@@ -159,6 +207,46 @@ export function polishInstructionForStyle(style: string, category?: string): str
   if (resolved === '文档段落') return DOC_POLISH_INSTRUCTION;
   return '';
 }
+
+const APP_KEY_CATEGORY_MAP = (() => {
+  const map = new Map<string, string>();
+  for (const groups of [appCategories.macBundleGroups, appCategories.androidPackageGroups]) {
+    for (const [category, keys] of Object.entries(groups)) {
+      for (const key of keys) map.set(key.toLowerCase(), category);
+    }
+  }
+  return map;
+})();
+
+export const APP_CATEGORY_KEYS: Record<string, readonly string[]> = (() => {
+  const byCat = new Map<string, Set<string>>();
+  for (const groups of [appCategories.macBundleGroups, appCategories.androidPackageGroups]) {
+    for (const [category, keys] of Object.entries(groups)) {
+      let set = byCat.get(category);
+      if (!set) {
+        set = new Set<string>();
+        byCat.set(category, set);
+      }
+      for (const key of keys) set.add(key.toLowerCase());
+    }
+  }
+  return Object.fromEntries([...byCat.entries()].map(([cat, keys]) => [cat, [...keys]]));
+})();
+
+export const APP_CATEGORIES = [...Object.keys(APP_CATEGORY_KEYS), appCategories.fallbackCategory] as const;
+
+/** Strips synthetic `name:` fallback keys and empty strings. */
+export function normalizeAppKey(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return !trimmed || trimmed.startsWith('name:') ? undefined : trimmed;
+}
+
+/** Infers the canonical app category from a macOS bundle ID or Android package name. */
+export function inferAppCategoryFromKey(appKey?: string): string | undefined {
+  const clean = normalizeAppKey(appKey);
+  return clean ? APP_KEY_CATEGORY_MAP.get(clean.toLowerCase()) : undefined;
+}
 // Carbon bits for ordinary modifiers; FN uses the macOS secondary-function bit
 // and is handled by the event tap rather than Carbon hotkey registration.
 export const FN_MODIFIER = 1 << 23;
@@ -177,6 +265,7 @@ export const defaultSettings = (): Settings => ({
     selectionTranslation: [{ keyCode: 49, modifiers: FN_MODIFIER, keyLabel: 'Space' }],
   },
   online: { asr: { enabled: false, baseURL: '', model: '' }, text: { enabled: false, baseURL: '', model: '' } },
+  mcp: { enabled: false, allowScreenshots: false, excludedApps: [] },
 });
 export const CAPABILITIES: Record<Capability, string> = { asr: '语音识别', text: '文字整理与翻译' };
 /** https only; plain http is allowed for a server on this Mac. Credentials or query strings in the URL are refused. */
@@ -204,9 +293,12 @@ export function checkAcpmURL(value: string) {
     throw new Error('远程 AcpmRuntime 服务需使用 https，或局域网 / mDNS (.local) / 本机 http 地址。');
   }
 }
+export const COCOA_EPOCH_OFFSET_SEC = 978307200;
+export const cocoaToMs = (cocoaSec: number): number => Math.round((cocoaSec + COCOA_EPOCH_OFFSET_SEC) * 1000);
+export const msToCocoa = (ms: number): number => ms / 1000 - COCOA_EPOCH_OFFSET_SEC;
 export const busy = (stage: Stage) => !['idle', 'success', 'failure'].includes(stage);
-export const cocoaNow = () => Date.now() / 1000 - 978307200;
-export const manuscriptDate = (date: number) => new Date((date + 978307200) * 1000);
+export const cocoaNow = () => msToCocoa(Date.now());
+export const manuscriptDate = (date: number) => new Date((date + COCOA_EPOCH_OFFSET_SEC) * 1000);
 export function shortcutID(key: Shortcut) {
   if (key.modifierKeys?.includes(63)) return '63:' + key.modifierKeys.reduce((bits, code) => bits | (MODIFIER_BITS[code] ?? 0), 0);
   return key.modifierKeys ? 'mod:' + [...key.modifierKeys].sort((a, b) => a - b).join('+') : key.keyCode + ':' + key.modifiers;
@@ -242,6 +334,18 @@ export function validateSettings(settings: Settings) {
     if (value.enabled && (!value.baseURL || !value.model.trim())) throw new Error('启用在线' + CAPABILITIES[capability] + '前，请填写服务地址和模型 ID。');
   }
   if (!Object.hasOwn(LANGUAGES, settings.voiceTarget) || !Object.hasOwn(LANGUAGES, settings.selectionTarget)) throw new Error('目标语言无效。');
+  const mcp = settings.mcp;
+  if (
+    !mcp
+    || typeof mcp !== 'object'
+    || typeof mcp.enabled !== 'boolean'
+    || typeof mcp.allowScreenshots !== 'boolean'
+    || !Array.isArray(mcp.excludedApps)
+    || mcp.excludedApps.length > 200
+    || mcp.excludedApps.some(item => typeof item !== 'string' || !item.trim() || item.length > 200)
+  ) {
+    throw new Error('Agent MCP 配置无效。');
+  }
   const seen = new Set<string>();
   for (const action of Object.keys(ACTIONS) as Action[]) {
     const keys = settings.shortcuts?.[action];

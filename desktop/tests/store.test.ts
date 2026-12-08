@@ -14,8 +14,11 @@ function fixture() {
 }
 
 function restorePreStatisticsSchema(db: DatabaseSync, version: 0 | 2) {
-  db.exec(`DROP TABLE IF EXISTS sync_state; DROP TABLE IF EXISTS sync_hub_cursors; DROP TABLE IF EXISTS sync_entries; DROP TABLE IF EXISTS sync_hub_acked; DROP TABLE IF EXISTS sync_pruned;
+  db.exec(`DROP TRIGGER IF EXISTS manuscripts_fts_ai; DROP TRIGGER IF EXISTS manuscripts_fts_ad; DROP TRIGGER IF EXISTS manuscripts_fts_au;
+    DROP TABLE IF EXISTS manuscripts_fts; DROP INDEX IF EXISTS idx_manuscripts_date; DROP INDEX IF EXISTS idx_manuscripts_app_date;
+    DROP TABLE IF EXISTS sync_state; DROP TABLE IF EXISTS sync_hub_cursors; DROP TABLE IF EXISTS sync_entries; DROP TABLE IF EXISTS sync_hub_acked; DROP TABLE IF EXISTS sync_pruned;
     DROP TABLE llm_usage_events; DROP TABLE app_input_events; DELETE FROM settings WHERE key='statistics_started_at_ms';
+    ALTER TABLE manuscripts DROP COLUMN app_key; ALTER TABLE manuscripts DROP COLUMN app_category;
     ALTER TABLE manuscripts DROP COLUMN recording_ended_at_ms; ALTER TABLE manuscripts DROP COLUMN screenshot_image; PRAGMA user_version=${version};`);
 }
 
@@ -138,7 +141,7 @@ test('v1 词条升级后沿用全局，写入一次命中只更新该词条且�
       assert.deepEqual(store.library.lexicon[0], { id: 'old', term: '旧词条', hint: '备注', aliases: ['别名'] });
       const db = new DatabaseSync(path);
       try {
-        assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
+        assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 6);
         db.exec("CREATE TRIGGER reject_unrelated BEFORE UPDATE ON lexicon WHEN old.id = 'other' BEGIN SELECT RAISE(ABORT, 'unrelated term'); END");
         db.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON lexicon BEGIN SELECT RAISE(ABORT, 'term was rewritten'); END");
         Object.assign(store.library.lexicon[0], { group: 'ai_tools', matchCount: 2, lastMatchedAt: 1200, createdAt: 800 });
@@ -168,7 +171,7 @@ test('v2 升级保留文稿和词库，按日查询只合计已知用量及该�
     const store = new LibraryStore(f.directory, defaultSettings());
     try {
       assert.equal(store.error, '');
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 6);
       assert.deepEqual(store.getAudio('synthetic'), Buffer.from('OggS-fixture'));
       assert.equal(store.library.lexicon[0].matchCount, 3);
       assert.equal(store.settings.voiceTarget, 'ja');
@@ -268,10 +271,18 @@ test('旧版模型设置迁移到 acpm 且 startLlmCall/finishLlmCall 直接写�
       senseVoiceModel: 'mlx-community/SenseVoiceSmall',
       modelSource: 'huggingface',
       llmModel: 'old-llm',
+      mcp: {
+        enabled: true,
+        allowScreenshots: false,
+        excludedApps: ['com.valid.app', 'x'.repeat(201), '  '],
+      },
     }));
     const store = new LibraryStore(f.directory, defaultSettings());
     try {
       assert.equal(store.error, '');
+      assert.deepEqual(store.settings.mcp.excludedApps, ['com.valid.app']);
+      assert.equal(store.settings.mcp.enabled, true);
+      assert.equal(store.settings.mcp.allowScreenshots, false);
       assert.equal(store.settings.acpm.asrModel, 'qwen3-asr-0.6b');
       assert.equal(store.settings.acpm.textModel, 'yanmo-correct-4b-cot');
       assert.equal('asrModel' in store.settings, false);
@@ -323,7 +334,7 @@ test('v4 升级到 v5 保留文稿、录音、截屏、词库、设置与统计�
 
       const checkDb = new DatabaseSync(upgraded.dbPath);
       try {
-        assert.equal(checkDb.prepare('PRAGMA user_version').get()?.user_version, 5);
+        assert.equal(checkDb.prepare('PRAGMA user_version').get()?.user_version, 6);
         const tables = checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => String(r.name));
         for (const expected of ['sync_state', 'sync_hub_cursors', 'sync_entries', 'sync_hub_acked', 'sync_pruned']) {
           assert.ok(tables.includes(expected), `missing table ${expected}`);
@@ -361,4 +372,69 @@ test('实体级原子写支持文稿/词条增量更新与 retention 清理不�
     assert.equal(store.deleteManuscript(freshItem.id), true);
     assert.equal(store.library.manuscripts.length, 0);
   } finally { store.close(); f.close(); }
+});
+
+test('v5 升级到 v6 补齐应用元信息列与 FTS5 trigram 触发器并自动同步增删改', () => {
+  const f = fixture();
+  try {
+    const initial = new LibraryStore(f.directory, defaultSettings());
+    initial.upsertManuscript({ ...manuscript('v5-old'), text: '今天讨论 Yanmo MCP 设计', application: '微信' });
+    initial.close();
+
+    const db = new DatabaseSync(initial.dbPath);
+    try {
+      db.exec(`
+        DROP TRIGGER IF EXISTS manuscripts_fts_ai;
+        DROP TRIGGER IF EXISTS manuscripts_fts_ad;
+        DROP TRIGGER IF EXISTS manuscripts_fts_au;
+        DROP TABLE IF EXISTS manuscripts_fts;
+        DROP INDEX IF EXISTS idx_manuscripts_date;
+        DROP INDEX IF EXISTS idx_manuscripts_app_date;
+        ALTER TABLE manuscripts DROP COLUMN app_key;
+        ALTER TABLE manuscripts DROP COLUMN app_category;
+        PRAGMA user_version=5;
+      `);
+    } finally { db.close(); }
+
+    const upgraded = new LibraryStore(f.directory, defaultSettings());
+    try {
+      assert.equal(upgraded.error, '');
+      const readDb = upgraded.getReadDatabase()!;
+      assert.equal(readDb.prepare('PRAGMA user_version').get()?.user_version, 6);
+      assert.equal(
+        readDb.prepare('SELECT count(*) AS n FROM manuscripts_fts WHERE manuscripts_fts MATCH ?').get('"Yanmo"')?.n,
+        1,
+      );
+
+      upgraded.upsertManuscript({
+        ...manuscript('v6-new'),
+        text: '下午测试 AcpmRuntime 截图转码',
+        application: 'Codex',
+        appKey: 'com.openai.codex',
+        appCategory: 'ai_tools',
+      });
+      assert.equal(upgraded.library.manuscripts[0].appKey, 'com.openai.codex');
+      assert.equal(upgraded.library.manuscripts[0].appCategory, 'ai_tools');
+      assert.equal(
+        readDb.prepare('SELECT count(*) AS n FROM manuscripts_fts WHERE manuscripts_fts MATCH ?').get('"AcpmRuntime"')?.n,
+        1,
+      );
+
+      upgraded.updateManuscriptText('v6-new', '下午改测 ScreenshotRenderer 缩放');
+      assert.equal(
+        readDb.prepare('SELECT count(*) AS n FROM manuscripts_fts WHERE manuscripts_fts MATCH ?').get('"AcpmRuntime"')?.n,
+        0,
+      );
+      assert.equal(
+        readDb.prepare('SELECT count(*) AS n FROM manuscripts_fts WHERE manuscripts_fts MATCH ?').get('"ScreenshotRenderer"')?.n,
+        1,
+      );
+
+      upgraded.deleteManuscript('v6-new');
+      assert.equal(
+        readDb.prepare('SELECT count(*) AS n FROM manuscripts_fts WHERE manuscripts_fts MATCH ?').get('"ScreenshotRenderer"')?.n,
+        0,
+      );
+    } finally { upgraded.close(); }
+  } finally { f.close(); }
 });
