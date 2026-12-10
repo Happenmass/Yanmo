@@ -6,10 +6,13 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * Verifies Android lexicon groups, app categorization, style routing, AdaptiveVad thresholds,
@@ -97,6 +100,216 @@ public final class AndroidContractsCheck {
         require(AdaptiveVad.PAUSE_LONG_MS == vad.getInt("pauseLongMs"), "PAUSE_LONG_MS mismatch");
         require(AdaptiveVad.MAX_SEGMENT_MS == vad.getInt("maxSegmentMs"), "MAX_SEGMENT_MS mismatch");
         System.out.println("PASS: android contracts/vad-params.json");
+    }
+
+    private static void checkAudioPreprocessContract(Path contractsDir) throws Exception {
+        JSONObject audio = new JSONObject(Files.readString(
+                contractsDir.resolve("audio-preprocess-params.json"), StandardCharsets.UTF_8));
+        require(AudioHighPassFilter.SAMPLE_RATE == audio.getInt("sampleRate"), "audio sampleRate mismatch");
+        require(1 == audio.getInt("channels"), "audio channels mismatch");
+        require(AudioHighPassFilter.DEFAULT_CUTOFF_HZ == audio.getDouble("highPassCutoffHz"), "highPassCutoffHz mismatch");
+        require(AudioHighPassFilter.DEFAULT_ORDER == audio.getInt("highPassOrder"), "highPassOrder mismatch");
+
+        // 1. DC rejection (<0.001 after 0.5s @ 16kHz)
+        AudioHighPassFilter dcFilter = new AudioHighPassFilter();
+        double dcTailMax = 0.0;
+        for (int i = 0; i < 8000; i++) {
+            double y = dcFilter.processSample(0.3);
+            if (i >= 6400) dcTailMax = Math.max(dcTailMax, Math.abs(y));
+        }
+        require(dcTailMax < 0.001, "80 Hz HPF must reject DC offset, got " + dcTailMax);
+
+        // 2. 20 Hz rumble attenuation (>20 dB)
+        AudioHighPassFilter rumbleFilter = new AudioHighPassFilter();
+        double rumbleSq = 0.0;
+        int tailLen = 8000;
+        for (int i = 0; i < 16000; i++) {
+            double y = rumbleFilter.processSample(Math.sin(2.0 * Math.PI * 20.0 * i / 16000.0));
+            if (i >= 8000) rumbleSq += y * y;
+        }
+        double rumbleRms = Math.sqrt(rumbleSq / tailLen);
+        require(rumbleRms < (1.0 / Math.sqrt(2.0)) * 0.1, "20 Hz attenuation < 20 dB: " + rumbleRms);
+
+        // 3. 80 Hz cutoff (~ -3 dB)
+        AudioHighPassFilter cutoffFilter = new AudioHighPassFilter();
+        double cutoffSq = 0.0;
+        for (int i = 0; i < 16000; i++) {
+            double y = cutoffFilter.processSample(Math.sin(2.0 * Math.PI * 80.0 * i / 16000.0));
+            if (i >= 8000) cutoffSq += y * y;
+        }
+        double cutoffGain = Math.sqrt(cutoffSq / tailLen) / (1.0 / Math.sqrt(2.0));
+        require(cutoffGain >= 0.66 && cutoffGain <= 0.75, "80 Hz gain out of range: " + cutoffGain);
+
+        // 4. 1 kHz speech passband (~ 1.0)
+        AudioHighPassFilter passFilter = new AudioHighPassFilter();
+        double passSq = 0.0;
+        for (int i = 0; i < 16000; i++) {
+            double y = passFilter.processSample(Math.sin(2.0 * Math.PI * 1000.0 * i / 16000.0));
+            if (i >= 8000) passSq += y * y;
+        }
+        double passGain = Math.sqrt(passSq / tailLen) / (1.0 / Math.sqrt(2.0));
+        require(passGain >= 0.98 && passGain <= 1.02, "1 kHz passband gain out of range: " + passGain);
+
+        // 5. PCM16 in-place processing preserves 1 kHz tone while removing +0.25 DC offset
+        AudioHighPassFilter pcmFilter = new AudioHighPassFilter();
+        int nSamples = 8000;
+        byte[] pcm = new byte[nSamples * 2];
+        for (int i = 0; i < nSamples; i++) {
+            double v = 0.25 + 0.25 * Math.sin(2.0 * Math.PI * 1000.0 * i / 16000.0);
+            short q = (short) Math.round(v * 32767.0);
+            pcm[i * 2] = (byte) (q & 0xff);
+            pcm[i * 2 + 1] = (byte) ((q >> 8) & 0xff);
+        }
+        pcmFilter.processPcm16InPlace(pcm, 0, pcm.length);
+        double tailSum = 0.0;
+        double tailSq = 0.0;
+        int checkCount = 1600;
+        for (int i = nSamples - checkCount; i < nSamples; i++) {
+            short s = (short) ((pcm[i * 2] & 0xff) | (pcm[i * 2 + 1] << 8));
+            double f = s / 32768.0;
+            tailSum += f;
+            tailSq += f * f;
+        }
+        double pcmDc = Math.abs(tailSum / checkCount);
+        double pcmRms = Math.sqrt(tailSq / checkCount);
+        double expectedPcmRms = 0.25 / Math.sqrt(2.0);
+        require(pcmDc < 0.002, "PCM16 in-place DC removal failed: " + pcmDc);
+        require(pcmRms >= expectedPcmRms * 0.95 && pcmRms <= expectedPcmRms * 1.05,
+                "PCM16 in-place 1 kHz RMS mismatch: " + pcmRms);
+
+        // 6. Non-finite samples must sanitize to 0 without poisoning recursive biquad state
+        AudioHighPassFilter nanFilter = new AudioHighPassFilter();
+        nanFilter.processSample(Double.NaN);
+        nanFilter.processSample(Double.POSITIVE_INFINITY);
+        nanFilter.processSample(Double.NEGATIVE_INFINITY);
+        double recoverySq = 0.0;
+        for (int i = 0; i < 16000; i++) {
+            double y = nanFilter.processSample(Math.sin(2.0 * Math.PI * 1000.0 * i / 16000.0));
+            require(Double.isFinite(y), "HPF output became non-finite after NaN/Inf recovery");
+            if (i >= 8000) recoverySq += y * y;
+        }
+        double recoveryGain = Math.sqrt(recoverySq / tailLen) / (1.0 / Math.sqrt(2.0));
+        require(recoveryGain >= 0.98 && recoveryGain <= 1.02,
+                "HPF 1 kHz gain did not recover after NaN/Inf: " + recoveryGain);
+
+        System.out.println("PASS: android contracts/audio-preprocess-params.json & AudioHighPassFilter DSP");
+    }
+
+    private static void writeInChunks(java.io.ByteArrayOutputStream stream, byte[] data, int[] chunkSizes) {
+        int pos = 0;
+        int idx = 0;
+        while (pos < data.length) {
+            int size = Math.min(chunkSizes[idx % chunkSizes.length], data.length - pos);
+            stream.write(data, pos, size);
+            pos += size;
+            idx++;
+        }
+    }
+
+    private static void checkStreamingAudioStreamHighPass() {
+        // 1. Partial WAV header (<44 bytes) + odd-sized DC chunks must not trigger VAD or false speech.
+        AdaptiveVad dcVad = new AdaptiveVad(16_000);
+        LinkedBlockingQueue<VoiceSession.StreamEvent> dcQueue = new LinkedBlockingQueue<>();
+        VoiceSession.StreamingAudioStream dcStream = new VoiceSession.StreamingAudioStream(
+                dcVad, dcQueue, new AudioHighPassFilter());
+        byte[] header = new byte[44];
+        dcStream.write(header, 0, 20);
+        dcStream.write(header, 20, 24);
+
+        byte[] dcPcm = new byte[16_000 * 2 * 2]; // 2.0 s @ +0.25 DC
+        short dcSample = (short) Math.round(0.25 * 32767.0);
+        for (int i = 0; i < dcPcm.length; i += 2) {
+            dcPcm[i] = (byte) (dcSample & 0xff);
+            dcPcm[i + 1] = (byte) ((dcSample >> 8) & 0xff);
+        }
+        writeInChunks(dcStream, dcPcm, new int[] {17, 333, 1001});
+        for (VoiceSession.StreamEvent ev : dcQueue) {
+            require(ev.kind != VoiceSession.EventKind.SEGMENT_BOUNDARY,
+                    "Pure DC must not trigger VAD SEGMENT_BOUNDARY after 80 Hz HPF");
+        }
+        require(!dcVad.hasActiveSpeech(), "Pure DC must not leave VAD active after 80 Hz HPF");
+        byte[] dcWav = dcStream.toByteArray();
+        int tailSamples = 3200; // last 0.2 s
+        int tailByteStart = dcWav.length - tailSamples * 2;
+        double dcTailSum = 0.0;
+        double dcTailSq = 0.0;
+        for (int i = tailByteStart; i < dcWav.length; i += 2) {
+            short s = (short) ((dcWav[i] & 0xff) | (dcWav[i + 1] << 8));
+            double f = s / 32768.0;
+            dcTailSum += f;
+            dcTailSq += f * f;
+        }
+        require(Math.abs(dcTailSum / tailSamples) < 0.002, "DC tail mean exceeded threshold");
+        require(Math.sqrt(dcTailSq / tailSamples) < 0.002, "DC tail RMS exceeded threshold");
+
+        // 2. 1.0 s (DC + 25 Hz rumble + 1 kHz tone) in odd-sized chunks emits CHUNK + fallbackWav and matches single-shot HPF.
+        AdaptiveVad toneVad = new AdaptiveVad(16_000);
+        LinkedBlockingQueue<VoiceSession.StreamEvent> toneQueue = new LinkedBlockingQueue<>();
+        VoiceSession.StreamingAudioStream toneStream = new VoiceSession.StreamingAudioStream(
+                toneVad, toneQueue, new AudioHighPassFilter());
+        toneStream.write(header, 0, 44);
+        int toneSamples = 16_000;
+        byte[] rawTone = new byte[toneSamples * 2];
+        for (int i = 0; i < toneSamples; i++) {
+            double t = i / 16000.0;
+            double v = 0.25 + 0.30 * Math.sin(2.0 * Math.PI * 25.0 * t) + 0.25 * Math.sin(2.0 * Math.PI * 1000.0 * t);
+            short q = (short) Math.round(v * 32767.0);
+            rawTone[i * 2] = (byte) (q & 0xff);
+            rawTone[i * 2 + 1] = (byte) ((q >> 8) & 0xff);
+        }
+        byte[] expectedTone = Arrays.copyOf(rawTone, rawTone.length);
+        new AudioHighPassFilter().processPcm16InPlace(expectedTone, 0, expectedTone.length);
+        writeInChunks(toneStream, rawTone, new int[] {19, 321, 777});
+        VoiceSession.StreamEvent toneFinish = toneStream.finishTail();
+        boolean sawChunk = false;
+        for (VoiceSession.StreamEvent ev : toneQueue) {
+            if (ev.kind == VoiceSession.EventKind.CHUNK) sawChunk = true;
+        }
+        require(sawChunk, "1.0 s 1 kHz tone did not emit streaming CHUNK events");
+        require(toneFinish.fallbackWav != null && toneFinish.fallbackWav.length > 44,
+                "1.0 s finishTail() did not emit fallbackWav");
+        byte[] toneWav = toneStream.toByteArray();
+        require(Arrays.equals(Arrays.copyOfRange(toneWav, 44, toneWav.length), expectedTone),
+                "StreamingAudioStream odd-chunk HPF output differs from single-shot HPF");
+
+        // 3. SpeechWireProbeService pseudo-random PCM splits at exact 768,000 + 2,014 windows with byte-exact HPF output.
+        int firstBytes = 16_000 * 2 * 24;
+        int tailBytes = 2_014;
+        byte[] probeRaw = new byte[firstBytes + tailBytes];
+        for (int i = 0; i < probeRaw.length; i++) {
+            int value = i * 0x6d2b79f5;
+            probeRaw[i] = (byte) (value ^ (value >>> 16));
+        }
+        byte[] expectedProbe = Arrays.copyOf(probeRaw, probeRaw.length);
+        new AudioHighPassFilter().processPcm16InPlace(expectedProbe, 0, expectedProbe.length);
+
+        AdaptiveVad probeVad = new AdaptiveVad(16_000);
+        LinkedBlockingQueue<VoiceSession.StreamEvent> probeQueue = new LinkedBlockingQueue<>();
+        VoiceSession.StreamingAudioStream probeStream = new VoiceSession.StreamingAudioStream(
+                probeVad, probeQueue, new AudioHighPassFilter());
+        probeStream.write(header, 0, 44);
+        writeInChunks(probeStream, probeRaw, new int[] {3200});
+        VoiceSession.StreamEvent probeFinish = probeStream.finishTail();
+        List<byte[]> windowWavs = new ArrayList<>();
+        for (VoiceSession.StreamEvent ev : probeQueue) {
+            if (ev.kind == VoiceSession.EventKind.SEGMENT_BOUNDARY && ev.fallbackWav != null) {
+                windowWavs.add(ev.fallbackWav);
+            }
+        }
+        if (probeFinish.fallbackWav != null) {
+            windowWavs.add(probeFinish.fallbackWav);
+        }
+        require(windowWavs.size() == 2, "Expected 2 probe windows after HPF, got " + windowWavs.size());
+        byte[] win0 = windowWavs.get(0);
+        byte[] win1 = windowWavs.get(1);
+        require(win0.length == 44 + firstBytes && win1.length == 44 + tailBytes,
+                "Unexpected probe window lengths: " + (win0.length - 44) + ", " + (win1.length - 44));
+        require(Arrays.equals(Arrays.copyOfRange(win0, 44, win0.length), Arrays.copyOfRange(expectedProbe, 0, firstBytes)),
+                "Window 0 HPF PCM mismatch");
+        require(Arrays.equals(Arrays.copyOfRange(win1, 44, win1.length), Arrays.copyOfRange(expectedProbe, firstBytes, probeRaw.length)),
+                "Window 1 HPF PCM mismatch");
+
+        System.out.println("PASS: VoiceSession.StreamingAudioStream HPF integration (partial headers, odd chunks, DC rejection, 2-window split)");
     }
 
     private static void checkSyncVectors(Path contractsDir) throws Exception {
@@ -210,6 +423,8 @@ public final class AndroidContractsCheck {
         Path contractsDir = Path.of(args.length > 0 ? args[0] : "contracts");
         checkAppCategories(contractsDir);
         checkVadParams(contractsDir);
+        checkAudioPreprocessContract(contractsDir);
+        checkStreamingAudioStreamHighPass();
         checkSyncVectors(contractsDir);
         checkCorrectionDiffSubset(contractsDir);
         checkLexiconGroupContract();

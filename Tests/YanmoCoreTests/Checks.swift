@@ -68,7 +68,26 @@ struct Checks {
                 && vadContract.pauseMediumMs == AdaptiveVad.pauseMediumMs
                 && vadContract.pauseLongMs == AdaptiveVad.pauseLongMs
                 && vadContract.maxSegmentMs == AdaptiveVad.maxSegmentMs, "contracts/vad-params.json must match AdaptiveVad thresholds")
-            print("PASS: shared app-categories and vad-params contracts")
+
+            let preprocessData = try Data(contentsOf: contractsDir.appendingPathComponent("audio-preprocess-params.json"))
+            struct AudioPreprocessContract: Decodable {
+                let sampleRate: Int
+                let channels: Int
+                let highPassCutoffHz: Double
+                let highPassOrder: Int
+                let resampleAntiAliasCutoffHz: Double
+                let resampleFirTaps: Int
+            }
+            let audioContract = try JSONDecoder().decode(AudioPreprocessContract.self, from: preprocessData)
+            try require(audioContract.sampleRate == AudioHighPassFilter.defaultSampleRate
+                && audioContract.sampleRate == LinearResampler16k.targetSampleRate
+                && audioContract.channels == 1
+                && audioContract.highPassCutoffHz == AudioHighPassFilter.defaultCutoffHz
+                && audioContract.highPassOrder == AudioHighPassFilter.defaultOrder
+                && audioContract.resampleAntiAliasCutoffHz == LinearResampler16k.antiAliasCutoffHz
+                && audioContract.resampleFirTaps == LinearResampler16k.firTapCount,
+                "contracts/audio-preprocess-params.json must match AudioHighPassFilter and LinearResampler16k constants")
+            print("PASS: shared app-categories, vad-params, and audio-preprocess-params contracts")
         }
 
         for (bundleID, expected) in [
@@ -299,7 +318,81 @@ struct Checks {
             _ = vad.feed(frameRms: 0.02, frameStartSample: 320, frameEndSample: 640)
             try require(vad.hasActiveSpeech, "speech onset activates speech preview")
 
+            var alloc48 = LinearResampler16k(inputSampleRate: 48000)
+            var scratch48 = LinearResampler16k(inputSampleRate: 48000)
+            var scratchOut: [Float] = []
+            let chunks48 = [Array(pass48[..<1024]), Array(pass48[1024..<2777]), Array(pass48[2777...])]
+            for chunk in chunks48 {
+                let expected = alloc48.process(chunk)
+                chunk.withUnsafeBufferPointer { buf in
+                    scratch48.process(buf.baseAddress!, count: buf.count, stride: 1, into: &scratchOut)
+                }
+                try require(scratchOut == expected, "LinearResampler16k into: output must match process(_:) at 48 kHz")
+            }
+
+            let pass8 = (0..<1600).map { sinf(2.0 * Float.pi * 1000.0 * Float($0) / 8000.0) }
+            var alloc8 = LinearResampler16k(inputSampleRate: 8000)
+            var scratch8 = LinearResampler16k(inputSampleRate: 8000)
+            for chunk in [Array(pass8[..<512]), Array(pass8[512...])] {
+                let expected = alloc8.process(chunk)
+                chunk.withUnsafeBufferPointer { buf in
+                    scratch8.process(buf.baseAddress!, count: buf.count, stride: 1, into: &scratchOut)
+                }
+                try require(scratchOut == expected, "LinearResampler16k into: output must match process(_:) at 8 kHz")
+            }
+
             print("PASS: LinearResampler16k and AdaptiveVad.hasActiveSpeech")
+        }
+
+        do {
+            // 7b. AudioHighPassFilter (80 Hz 2nd-order Butterworth)
+            var dcFilter = AudioHighPassFilter(sampleRate: 16000, cutoffHz: 80)
+            let dcInput = [Float](repeating: 0.3, count: 8000) // 0.5 s
+            let dcOut = dcFilter.process(dcInput)
+            let dcTailMax = dcOut.suffix(1600).map { abs($0) }.max() ?? 1.0
+            try require(dcTailMax < 0.001, "80 Hz HPF must reject DC offset (<0.001), got \(dcTailMax)")
+
+            var rumbleFilter = AudioHighPassFilter(sampleRate: 16000, cutoffHz: 80)
+            let rumbleIn = (0..<16000).map { sinf(2.0 * Float.pi * 20.0 * Float($0) / 16000.0) }
+            let rumbleOut = rumbleFilter.process(rumbleIn)
+            let rumbleTail = Array(rumbleOut.suffix(8000))
+            let rumbleRms = sqrt(rumbleTail.reduce(0.0) { $0 + Double($1 * $1) } / Double(rumbleTail.count))
+            try require(rumbleRms < (1.0 / sqrt(2.0)) * 0.1, "20 Hz rumble must be attenuated >20 dB, got RMS \(rumbleRms)")
+
+            var cutoffFilter = AudioHighPassFilter(sampleRate: 16000, cutoffHz: 80)
+            let cutoffIn = (0..<16000).map { sinf(2.0 * Float.pi * 80.0 * Float($0) / 16000.0) }
+            let cutoffOut = cutoffFilter.process(cutoffIn)
+            let cutoffTail = Array(cutoffOut.suffix(8000))
+            let cutoffGain = sqrt(cutoffTail.reduce(0.0) { $0 + Double($1 * $1) } / Double(cutoffTail.count)) / (1.0 / sqrt(2.0))
+            try require((0.66...0.75).contains(cutoffGain), "80 Hz cutoff gain must be ~0.707 (-3 dB), got \(cutoffGain)")
+
+            var passFilter = AudioHighPassFilter(sampleRate: 16000, cutoffHz: 80)
+            let passIn = (0..<16000).map { sinf(2.0 * Float.pi * 1000.0 * Float($0) / 16000.0) }
+            let passOut = passFilter.process(passIn)
+            let passTail = Array(passOut.suffix(8000))
+            let passGain = sqrt(passTail.reduce(0.0) { $0 + Double($1 * $1) } / Double(passTail.count)) / (1.0 / sqrt(2.0))
+            try require((0.98...1.02).contains(passGain), "1 kHz speech passband gain must stay unity, got \(passGain)")
+
+            // Streaming chunked call must match single-shot output, and reset() must reproduce identical output.
+            var chunkFilter = AudioHighPassFilter(sampleRate: 16000, cutoffHz: 80)
+            let mixed = (0..<2048).map { i in
+                0.2 + 0.3 * sinf(2.0 * Float.pi * 30.0 * Float(i) / 16000.0) + 0.25 * sinf(2.0 * Float.pi * 1000.0 * Float(i) / 16000.0)
+            }
+            let chunkA = chunkFilter.process(Array(mixed[..<600]))
+            let chunkB = chunkFilter.process(Array(mixed[600...]))
+            chunkFilter.reset()
+            let singleShot = chunkFilter.process(mixed)
+            try require(chunkA + chunkB == singleShot, "chunked AudioHighPassFilter output must equal single-shot after reset")
+
+            // Non-finite inputs must be sanitized to 0 without poisoning recursive biquad state.
+            var nonFiniteFilter = AudioHighPassFilter(sampleRate: 16000, cutoffHz: 80)
+            let poisoned = nonFiniteFilter.process([Float.nan, Float.infinity, -Float.infinity] + passIn)
+            try require(poisoned.allSatisfy { $0.isFinite }, "AudioHighPassFilter output must remain finite after NaN/Inf")
+            let poisonedTail = Array(poisoned.suffix(8000))
+            let poisonedGain = sqrt(poisonedTail.reduce(0.0) { $0 + Double($1 * $1) } / Double(poisonedTail.count)) / (1.0 / sqrt(2.0))
+            try require((0.98...1.02).contains(poisonedGain), "1 kHz steady-state gain after NaN/Inf must recover, got \(poisonedGain)")
+
+            print("PASS: AudioHighPassFilter DC, 20 Hz, 80 Hz -3 dB, 1 kHz passband, and streaming parity")
         }
 
         do {

@@ -1,0 +1,8 @@
+{
+  "sampleRate": 16000,
+  "channels": 1,
+  "highPassCutoffHz": 80,
+  "highPassOrder": 2,
+  "resampleAntiAliasCutoffHz": 7200,
+  "resampleFirTaps": 31
+}

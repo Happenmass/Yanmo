@@ -42,6 +42,14 @@ public final class SpeechWireProbeService extends Service {
         return pcm;
     }
 
+    static byte[] filteredPcm() {
+        byte[] pcm = pcm();
+        new AudioHighPassFilter().processPcm16InPlace(pcm, 0, pcm.length);
+        return pcm;
+    }
+
+    private static final byte[] EXPECTED_FILTERED_PCM = filteredPcm();
+
     @Override public IBinder onBind(Intent intent) {
         streamEnabled = intent != null && intent.getBooleanExtra("asrStream", false);
         return endpoint.getBinder();
@@ -180,7 +188,7 @@ public final class SpeechWireProbeService extends Service {
                 int count = Math.min(bytes.length, length - read);
                 input.readFully(bytes, 0, count);
                 for (int i = 0; i < count; i++) {
-                    if (bytes[i] != sampleByte(offset + read + i)) {
+                    if (bytes[i] != EXPECTED_FILTERED_PCM[offset + read + i]) {
                         throw new AssertionError("wrong PCM byte at " + (offset + read + i));
                     }
                 }

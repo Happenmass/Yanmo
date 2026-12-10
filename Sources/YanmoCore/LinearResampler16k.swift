@@ -2,22 +2,28 @@ import Foundation
 
 /// Stateful anti-aliased linear resampler from an arbitrary input sample rate to 16 kHz mono Float32 PCM.
 public struct LinearResampler16k: Sendable {
+    public static let targetSampleRate = 16_000
+    public static let antiAliasCutoffHz = 7_200.0
+    public static let firTapCount = 31
+
     public let inputSampleRate: Double
     private let step: Double
     private let firCoeffs: [Float]
-    private var history: [Float] = []
+    private var history: [Float]
+    private var filteredScratch: [Float] = []
     private var sourcePosition: Double = 0.0
     private var lastSample: Float = 0.0
     private var hasLastSample = false
 
     public init(inputSampleRate: Double) {
         let safeRate = max(1.0, inputSampleRate)
+        let targetRate = Double(Self.targetSampleRate)
         self.inputSampleRate = safeRate
-        self.step = safeRate / 16000.0
-        if safeRate > 16000.0 + 1e-6 {
-            let halfLength = 15
-            let tapCount = halfLength * 2 + 1
-            let fc = min(7200.0, 0.45 * 16000.0)
+        self.step = safeRate / targetRate
+        if safeRate > targetRate + 1e-6 {
+            let tapCount = Self.firTapCount
+            let halfLength = (tapCount - 1) / 2
+            let fc = min(Self.antiAliasCutoffHz, 0.45 * targetRate)
             let normalizedFc = fc / safeRate
             var coeffs = [Double](repeating: 0.0, count: tapCount)
             var sum = 0.0
@@ -34,40 +40,56 @@ public struct LinearResampler16k: Sendable {
             }
             let invSum = sum > 0.0 ? 1.0 / sum : 1.0
             self.firCoeffs = coeffs.map { Float($0 * invSum) }
+            self.history = [Float](repeating: 0.0, count: tapCount - 1)
         } else {
             self.firCoeffs = []
+            self.history = []
         }
     }
 
     public mutating func reset() {
-        history.removeAll(keepingCapacity: true)
+        if !firCoeffs.isEmpty {
+            for i in 0..<history.count {
+                history[i] = 0.0
+            }
+        } else {
+            history.removeAll(keepingCapacity: true)
+        }
         sourcePosition = 0.0
         lastSample = 0.0
         hasLastSample = false
     }
 
     public mutating func process(_ input: [Float]) -> [Float] {
+        var out: [Float] = []
         input.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return [] }
-            return process(base, count: buf.count, stride: 1)
+            guard let base = buf.baseAddress else { return }
+            process(base, count: buf.count, stride: 1, into: &out)
         }
+        return out
     }
 
     public mutating func process(_ input: UnsafePointer<Float>, count: Int, stride: Int = 1) -> [Float] {
-        guard count > 0, stride >= 1 else { return [] }
+        var out: [Float] = []
+        process(input, count: count, stride: stride, into: &out)
+        return out
+    }
+
+    public mutating func process(_ input: UnsafePointer<Float>, count: Int, stride: Int = 1, into output: inout [Float]) {
+        output.removeAll(keepingCapacity: true)
+        guard count > 0, stride >= 1 else { return }
         if firCoeffs.isEmpty && abs(step - 1.0) < 1e-6 {
-            var out = [Float](repeating: 0, count: count)
+            output.reserveCapacity(count)
             for i in 0..<count {
-                out[i] = input[i * stride]
+                output.append(input[i * stride])
             }
             lastSample = input[(count - 1) * stride]
             hasLastSample = true
-            return out
+            return
         }
 
         if firCoeffs.isEmpty {
-            var out: [Float] = []
-            out.reserveCapacity(max(1, Int(Double(count) / step) + 4))
+            output.reserveCapacity(max(1, Int(Double(count) / step) + 4))
             var pos = sourcePosition
             while pos < Double(count) {
                 let idx = Int(floor(pos))
@@ -78,22 +100,25 @@ public struct LinearResampler16k: Sendable {
                 let frac = Float(pos - Double(idx))
                 let s0: Float = idx < 0 ? (hasLastSample ? lastSample : input[0]) : input[idx * stride]
                 let s1 = input[s1Idx * stride]
-                out.append(s0 + (s1 - s0) * frac)
+                output.append(s0 + (s1 - s0) * frac)
                 pos += step
             }
             sourcePosition = pos - Double(count)
             lastSample = input[(count - 1) * stride]
             hasLastSample = true
-            return out
+            return
         }
 
-        let historyLen = firCoeffs.count - 1 // 30 for 31-tap FIR
-        if history.isEmpty {
-            history = [Float](repeating: 0, count: historyLen)
-        }
-        var filtered = [Float](repeating: 0, count: count)
         let tapCount = firCoeffs.count
-        for i in 0..<count {
+        let historyLen = tapCount - 1 // 30 for 31-tap FIR
+        if history.count != historyLen {
+            history = [Float](repeating: 0.0, count: historyLen)
+        }
+        if filteredScratch.count < count {
+            filteredScratch = [Float](repeating: 0.0, count: count)
+        }
+        let boundaryCount = min(count, historyLen)
+        for i in 0..<boundaryCount {
             var acc: Float = 0.0
             let baseIdx = i - historyLen
             for k in 0..<tapCount {
@@ -101,7 +126,17 @@ public struct LinearResampler16k: Sendable {
                 let sample = srcIdx < 0 ? history[historyLen + srcIdx] : input[srcIdx * stride]
                 acc += sample * firCoeffs[k]
             }
-            filtered[i] = acc
+            filteredScratch[i] = acc
+        }
+        if count > historyLen {
+            for i in historyLen..<count {
+                var acc: Float = 0.0
+                let baseIdx = i - historyLen
+                for k in 0..<tapCount {
+                    acc += input[(baseIdx + k) * stride] * firCoeffs[k]
+                }
+                filteredScratch[i] = acc
+            }
         }
         if count >= historyLen {
             let start = count - historyLen
@@ -118,8 +153,7 @@ public struct LinearResampler16k: Sendable {
             }
         }
 
-        var out: [Float] = []
-        out.reserveCapacity(max(1, Int(Double(count) / step) + 4))
+        output.reserveCapacity(max(1, Int(Double(count) / step) + 4))
         var pos = sourcePosition
         while pos < Double(count) {
             let idx = Int(floor(pos))
@@ -128,14 +162,13 @@ public struct LinearResampler16k: Sendable {
                 break
             }
             let frac = Float(pos - Double(idx))
-            let s0: Float = idx < 0 ? (hasLastSample ? lastSample : filtered[0]) : filtered[idx]
-            let s1 = filtered[s1Idx]
-            out.append(s0 + (s1 - s0) * frac)
+            let s0: Float = idx < 0 ? (hasLastSample ? lastSample : filteredScratch[0]) : filteredScratch[idx]
+            let s1 = filteredScratch[s1Idx]
+            output.append(s0 + (s1 - s0) * frac)
             pos += step
         }
         sourcePosition = pos - Double(count)
-        lastSample = filtered[count - 1]
+        lastSample = filteredScratch[count - 1]
         hasLastSample = true
-        return out
     }
 }

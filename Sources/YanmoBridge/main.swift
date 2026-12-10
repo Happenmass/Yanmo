@@ -137,28 +137,15 @@ final class Bridge {
         let inputURL = URL(fileURLWithPath: path)
         let duration = try await AVURLAsset(url: inputURL).load(.duration).seconds
         guard duration.isFinite, duration > 0, duration <= 300 else { throw EngineError(message: "首版支持 5 分钟以内的音频，请分段后导入。") }
-        let input = try AVAudioFile(forReading: inputURL)
-        guard input.length > 0, input.length < Int64(UInt32.max),
-              let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: AVAudioFrameCount(input.length)),
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: input.processingFormat, to: format) else {
-            throw EngineError(message: "音频格式无法读取，请换一个音频文件。")
-        }
-        try input.read(into: buffer)
-        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16000 / input.processingFormat.sampleRate)) + 1024
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw EngineError(message: "音频转换失败。") }
-        var supplied = false
-        var conversionError: NSError?
-        let result = converter.convert(to: output, error: &conversionError) { _, state in
-            if supplied { state.pointee = .endOfStream; return nil }
-            supplied = true; state.pointee = .haveData; return buffer
-        }
-        guard result != .error, conversionError == nil, output.frameLength > 0 else { throw conversionError ?? EngineError(message: "音频转换失败。") as NSError }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("yanmo-import-\(UUID().uuidString).wav")
         do {
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            try file.write(from: output)
-        } catch { try? FileManager.default.removeItem(at: url); throw error }
+            try await Task.detached(priority: .userInitiated) {
+                try AudioArchiver.normalizeImportWAV(from: inputURL, to: url)
+            }.value
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
         audioFiles.insert(url)
         return ["path": url.path, "seconds": duration]
     }

@@ -57,6 +57,16 @@ test('contracts/vad-params.json holds positive valid Balanced-Tier thresholds', 
   assert.ok(vad.pauseShortMs > vad.pauseMediumMs && vad.pauseMediumMs > vad.pauseLongMs);
 });
 
+test('contracts/audio-preprocess-params.json holds valid 16 kHz mono, 80 Hz HPF, and FIR resampler contract', () => {
+  const audio = readContract<Record<string, number>>('audio-preprocess-params.json');
+  assert.equal(audio.sampleRate, 16000);
+  assert.equal(audio.channels, 1);
+  assert.equal(audio.highPassCutoffHz, 80);
+  assert.equal(audio.highPassOrder, 2);
+  assert.equal(audio.resampleAntiAliasCutoffHz, 7200);
+  assert.equal(audio.resampleFirTaps, 31);
+});
+
 test('contracts/sync-vectors.json matches sync-crypto derivation and encoding', () => {
   const vec = readContract<{
     rootSeedHex: string;

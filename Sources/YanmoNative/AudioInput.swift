@@ -32,7 +32,7 @@ public struct AudioInput: Identifiable {
     }
 }
 
-/// Float32 PCM at the input's sample rate and channel count.
+/// 16 kHz mono Float32 PCM (anti-aliased downmixed and 80 Hz high-pass filtered).
 public struct RecordedWAV: Sendable {
     public let data: Data
     public let seconds: Double
@@ -176,13 +176,18 @@ private final class RecordingSession {
     deinit { stop() }
 }
 
-/// The audio tap and the main thread share this buffer. The final header is
-/// filled in place so the WAV can leave the recorder without another PCM copy.
-final class WAVCapture: @unchecked Sendable {
+/// The audio tap and the main thread share this buffer. Incoming buffers are downmixed
+/// to mono, resampled with anti-aliasing to 16 kHz, high-pass filtered at 80 Hz, and
+/// written with an in-place header so the WAV leaves without another PCM copy.
+package final class WAVCapture: @unchecked Sendable {
+    package static let outputSampleRate: UInt32 = UInt32(LinearResampler16k.targetSampleRate)
+    package static let outputChannels = 1
+    private static let headerSize = 58
+
     private let lock = NSLock()
-    private let sampleRate: UInt32
-    private let channels: Int
-    private let headerSize: Int
+    private let levelLock = NSLock()
+    private let inputSampleRate: UInt32
+    private let inputChannels: Int
     private let framesLimit: Int
     private let bytesLimit = 120 * 1024 * 1024
     private let vad: AdaptiveVad
@@ -191,7 +196,8 @@ final class WAVCapture: @unchecked Sendable {
     private let emitQueue = DispatchQueue(label: "yanmo.audio.emit", qos: .userInitiated)
     private static let previewPreRollMaxSamples = 5760
     private static let previewChunkSamples = 5120
-    private var previewResampler: LinearResampler16k
+    private var resampler: LinearResampler16k
+    private var highPass: AudioHighPassFilter
     private var previewPreRoll = [Float]()
     private var previewPending = [Float]()
     private var previewWasSpeaking = false
@@ -201,14 +207,15 @@ final class WAVCapture: @unchecked Sendable {
     private var vadFrameStartSample = 0
     private var segmentIndex = 0
     private var data: Data
-    private var interleaved = [Float]()
+    private var monoScratch = [Float]()
+    private var mono16kScratch = [Float]()
     private var frames = 0
     private var failure: EngineError?
     private var closed = false
     private var cancelled = false
     private var power = 0.0
 
-    init(
+    package init(
         format: AVAudioFormat,
         onSegment: (@Sendable (Data, Int, Data?) -> Void)? = nil,
         onPreviewChunk: (@Sendable (Data, Int) -> Void)? = nil
@@ -221,77 +228,103 @@ final class WAVCapture: @unchecked Sendable {
               format.commonFormat == .pcmFormatFloat32 else {
             throw EngineError(message: "麦克风没有可用的音频通道或采样格式。")
         }
-        self.sampleRate = UInt32(sampleRate.rounded())
-        self.channels = channels
-        headerSize = channels > 2 ? 80 : 58
-        framesLimit = 300 * Int(self.sampleRate)
-        self.vad = AdaptiveVad(sampleRate: Int(self.sampleRate))
+        self.inputSampleRate = UInt32(sampleRate.rounded())
+        self.inputChannels = channels
+        self.framesLimit = 300 * Int(Self.outputSampleRate)
+        self.vad = AdaptiveVad(sampleRate: Int(Self.outputSampleRate))
         self.onSegment = onSegment
         self.onPreviewChunk = onPreviewChunk
-        self.previewResampler = LinearResampler16k(inputSampleRate: Double(self.sampleRate))
-        self.segmentFrameSamples = max(1, Int((Double(self.sampleRate) * 0.02).rounded()))
-        data = Data(count: headerSize)
+        self.resampler = LinearResampler16k(inputSampleRate: Double(self.inputSampleRate))
+        self.highPass = AudioHighPassFilter(sampleRate: Double(Self.outputSampleRate))
+        self.segmentFrameSamples = max(1, Int((Double(Self.outputSampleRate) * 0.02).rounded()))
+        var initialData = Data(capacity: Self.headerSize + 10 * Int(Self.outputSampleRate) * MemoryLayout<Float>.size)
+        initialData.append(contentsOf: repeatElement(UInt8(0), count: Self.headerSize))
+        self.data = initialData
     }
 
-    var level: Double { lock.withLock { power } }
+    package var level: Double { levelLock.withLock { power } }
 
     private enum CaptureEvent {
         case segment(Data, Int, Data?)
         case previewChunk(Data, Int)
     }
 
-    func append(_ buffer: AVAudioPCMBuffer) {
-        var pendingEvents: [CaptureEvent] = []
+    package func append(_ buffer: AVAudioPCMBuffer) {
+        var computedLevel: Double?
         lock.withLock {
             guard failure == nil, !closed, frames < framesLimit, buffer.frameLength > 0 else { return }
-            guard Int(buffer.format.channelCount) == channels, buffer.format.sampleRate.rounded() == Double(sampleRate),
+            guard Int(buffer.format.channelCount) == inputChannels,
+                  buffer.format.sampleRate.rounded() == Double(inputSampleRate),
                   let samples = buffer.floatChannelData else {
                 failure = EngineError(message: "录音设备的音频格式已更改，请重新录音。")
+                computedLevel = 0
                 return
             }
-            let count = min(Int(buffer.frameLength), framesLimit - frames)
-            let sampleCount = count * channels
-            let byteCount = sampleCount * MemoryLayout<Float>.size
+            let inputCount = Int(buffer.frameLength)
+            if inputChannels == 1 {
+                resampler.process(samples[0], count: inputCount, stride: 1, into: &mono16kScratch)
+            } else {
+                if monoScratch.count < inputCount {
+                    monoScratch = [Float](repeating: 0, count: inputCount)
+                }
+                let ok = monoScratch.withUnsafeMutableBufferPointer { buf -> Bool in
+                    guard let base = buf.baseAddress else { return false }
+                    guard downmixBufferToMonoFloat(buffer, into: base, frameCount: inputCount) else { return false }
+                    resampler.process(base, count: inputCount, stride: 1, into: &mono16kScratch)
+                    return true
+                }
+                if !ok {
+                    failure = EngineError(message: "录音设备的音频格式已更改，请重新录音。")
+                    computedLevel = 0
+                    return
+                }
+            }
+            guard !mono16kScratch.isEmpty else { return }
+
+            let outCount = min(mono16kScratch.count, framesLimit - frames)
+            guard outCount > 0 else { return }
+            let byteCount = outCount * MemoryLayout<Float>.size
             guard byteCount <= bytesLimit - data.count else {
                 failure = EngineError(message: "音频过大，请分段录音。")
+                computedLevel = 0
                 return
             }
-            if channels == 1 || buffer.format.isInterleaved {
-                data.append(UnsafeRawBufferPointer(start: samples[0], count: byteCount).bindMemory(to: UInt8.self))
-            } else {
-                if interleaved.count < sampleCount {
-                    interleaved = [Float](repeating: 0, count: sampleCount)
-                }
-                for channel in 0..<channels {
-                    let source = samples[channel]
-                    for frame in 0..<count { interleaved[frame * channels + channel] = source[frame] }
-                }
-                interleaved.withUnsafeBytes { bytes in
-                    data.append(bytes.prefix(byteCount).bindMemory(to: UInt8.self))
-                }
-            }
-            frames += count
-            let stride = buffer.format.isInterleaved ? channels : 1
-            let first = samples[0]
-            let square = (0..<count).reduce(0.0) { sum, frame in
-                let sample = first[frame * stride]
-                return sum + Double(sample * sample)
-            }
-            power = min(1, pow(sqrt(square / Double(count)), 0.65) * 2)
 
-            let resampled16k = onPreviewChunk != nil
-                ? previewResampler.process(first, count: count, stride: stride)
-                : []
+            mono16kScratch.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                highPass.processInPlace(base, count: outCount)
+                data.append(UnsafeBufferPointer(start: base, count: outCount))
+            }
+            let bufferStartSample = frames
+            frames += outCount
 
+            var square = 0.0
+            for i in 0..<outCount {
+                let s = Double(mono16kScratch[i])
+                square += s * s
+            }
+            computedLevel = min(1, pow(sqrt(square / Double(outCount)), 0.65) * 2)
+
+            var pendingEvents: [CaptureEvent] = []
             if onSegment != nil || onPreviewChunk != nil {
-                for frame in 0..<count {
-                    let sample = Double(first[frame * stride])
+                var previewCursor = 0
+                for frame in 0..<outCount {
+                    let sample = Double(mono16kScratch[frame])
                     vadAccumSq += sample * sample
                     vadAccumCount += 1
                     if vadAccumCount >= segmentFrameSamples {
                         let rms = sqrt(vadAccumSq / Double(segmentFrameSamples))
                         let endSample = vadFrameStartSample + segmentFrameSamples
+                        let frameEndIdx = frame + 1
                         if let seg = vad.feed(frameRms: rms, frameStartSample: vadFrameStartSample, frameEndSample: endSample) {
+                            let segEndInBuf = max(previewCursor, min(frameEndIdx, seg.endFrame - bufferStartSample))
+                            if onPreviewChunk != nil && segEndInBuf > previewCursor {
+                                if !previewWasSpeaking && !previewPreRoll.isEmpty {
+                                    previewPending.append(contentsOf: previewPreRoll)
+                                    previewPreRoll.removeAll(keepingCapacity: true)
+                                }
+                                previewPending.append(contentsOf: mono16kScratch[previewCursor..<segEndInBuf])
+                            }
                             let segTailPcm: Data? = (onPreviewChunk != nil && !previewPending.isEmpty)
                                 ? Self.encodePCM16LE(previewPending[...])
                                 : nil
@@ -305,89 +338,112 @@ final class WAVCapture: @unchecked Sendable {
                             } else if onSegment == nil {
                                 segmentIndex += 1
                             }
+                            if onPreviewChunk != nil && segEndInBuf < frameEndIdx {
+                                feedPreviewSamples(mono16kScratch[segEndInBuf..<frameEndIdx], pendingEvents: &pendingEvents)
+                            }
+                            previewCursor = frameEndIdx
+                        } else if onPreviewChunk != nil {
+                            feedPreviewSamples(mono16kScratch[previewCursor..<frameEndIdx], pendingEvents: &pendingEvents)
+                            previewCursor = frameEndIdx
                         }
                         vadFrameStartSample = endSample
                         vadAccumSq = 0
                         vadAccumCount = 0
                     }
                 }
+                if onPreviewChunk != nil && previewCursor < outCount {
+                    feedPreviewSamples(mono16kScratch[previewCursor..<outCount], pendingEvents: &pendingEvents)
+                }
             }
 
-            if onPreviewChunk != nil, !resampled16k.isEmpty {
-                if vad.hasActiveSpeech {
-                    if !previewWasSpeaking {
-                        previewWasSpeaking = true
-                        if !previewPreRoll.isEmpty {
-                            previewPending.append(contentsOf: previewPreRoll)
-                            previewPreRoll.removeAll(keepingCapacity: true)
+            if !pendingEvents.isEmpty {
+                let events = pendingEvents
+                let onSegment = self.onSegment
+                let onPreviewChunk = self.onPreviewChunk
+                emitQueue.async {
+                    for event in events {
+                        let shouldStop = self.lock.withLock { self.cancelled || self.failure != nil }
+                        if shouldStop { return }
+                        switch event {
+                        case .segment(let wav, let idx, let tailPcm):
+                            onSegment?(wav, idx, tailPcm)
+                        case .previewChunk(let pcm, let idx):
+                            onPreviewChunk?(pcm, idx)
                         }
-                    }
-                    previewPending.append(contentsOf: resampled16k)
-                    while previewPending.count >= Self.previewChunkSamples {
-                        let slice = previewPending.prefix(Self.previewChunkSamples)
-                        previewPending.removeFirst(Self.previewChunkSamples)
-                        pendingEvents.append(.previewChunk(Self.encodePCM16LE(slice), segmentIndex))
-                    }
-                } else {
-                    previewWasSpeaking = false
-                    previewPreRoll.append(contentsOf: resampled16k)
-                    if previewPreRoll.count > Self.previewPreRollMaxSamples {
-                        previewPreRoll.removeFirst(previewPreRoll.count - Self.previewPreRollMaxSamples)
                     }
                 }
             }
         }
-        if !pendingEvents.isEmpty {
-            let onSegment = self.onSegment
-            let onPreviewChunk = self.onPreviewChunk
-            emitQueue.async {
-                for event in pendingEvents {
-                    let isCancelled = self.lock.withLock { self.cancelled }
-                    if isCancelled { return }
-                    switch event {
-                    case .segment(let wav, let idx, let tailPcm):
-                        onSegment?(wav, idx, tailPcm)
-                    case .previewChunk(let pcm, let idx):
-                        onPreviewChunk?(pcm, idx)
-                    }
+        if let computedLevel {
+            levelLock.withLock { power = computedLevel }
+        }
+    }
+
+    private func feedPreviewSamples(_ slice: ArraySlice<Float>, pendingEvents: inout [CaptureEvent]) {
+        guard !slice.isEmpty else { return }
+        if vad.hasActiveSpeech {
+            if !previewWasSpeaking {
+                previewWasSpeaking = true
+                if !previewPreRoll.isEmpty {
+                    previewPending.append(contentsOf: previewPreRoll)
+                    previewPreRoll.removeAll(keepingCapacity: true)
                 }
+            }
+            previewPending.append(contentsOf: slice)
+            while previewPending.count >= Self.previewChunkSamples {
+                let chunk = previewPending.prefix(Self.previewChunkSamples)
+                previewPending.removeFirst(Self.previewChunkSamples)
+                pendingEvents.append(.previewChunk(Self.encodePCM16LE(chunk), segmentIndex))
+            }
+        } else {
+            previewWasSpeaking = false
+            previewPreRoll.append(contentsOf: slice)
+            if previewPreRoll.count > Self.previewPreRollMaxSamples {
+                previewPreRoll.removeFirst(previewPreRoll.count - Self.previewPreRollMaxSamples)
             }
         }
     }
 
     private static func encodePCM16LE(_ samples: ArraySlice<Float>) -> Data {
-        var pcm = Data(capacity: samples.count * 2)
-        for sample in samples {
-            let clamped = max(-1.0 as Float, min(1.0 as Float, sample))
-            let scaled = Int16((clamped * 32767.0).rounded())
-            var le = scaled.littleEndian
-            withUnsafeBytes(of: &le) { pcm.append(contentsOf: $0) }
+        var pcm = Data(count: samples.count * 2)
+        pcm.withUnsafeMutableBytes { rawBuffer in
+            guard let dst = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+            var offset = 0
+            for sample in samples {
+                let clamped = max(-1.0 as Float, min(1.0 as Float, sample))
+                let scaled = Int16((clamped * 32767.0).rounded())
+                let bits = UInt16(bitPattern: scaled)
+                dst[offset] = UInt8(bits & 0xff)
+                dst[offset + 1] = UInt8((bits >> 8) & 0xff)
+                offset += 2
+            }
         }
         return pcm
     }
 
-    func fail(_ message: String) {
+    package func fail(_ message: String) {
         lock.withLock {
             failure = EngineError(message: message)
-            power = 0
+            cancelled = true
             previewPending.removeAll(keepingCapacity: true)
             previewPreRoll.removeAll(keepingCapacity: true)
             previewWasSpeaking = false
         }
+        levelLock.withLock { power = 0 }
     }
 
-    func cancel() {
+    package func cancel() {
         lock.withLock {
             closed = true
             cancelled = true
-            power = 0
             previewPending.removeAll(keepingCapacity: true)
             previewPreRoll.removeAll(keepingCapacity: true)
             previewWasSpeaking = false
         }
+        levelLock.withLock { power = 0 }
     }
 
-    func finish() throws -> RecordedWAV {
+    package func finish() throws -> RecordedWAV {
         let recorded: RecordedWAV = try lock.withLock {
             guard !closed else { throw EngineError(message: "录音已经结束。") }
             closed = true
@@ -412,11 +468,11 @@ final class WAVCapture: @unchecked Sendable {
             if onSegment != nil && emitted > 0, let tail = vad.finish(totalFrames: frames) {
                 tailData = sliceWAV(startFrame: tail.startFrame, endFrame: tail.endFrame)
             }
-            let header = makeHeader(frameCount: frames, pcmByteCount: data.count - headerSize)
-            data.replaceSubrange(0..<headerSize, with: header)
+            let header = makeHeader(frameCount: frames, pcmByteCount: data.count - Self.headerSize)
+            data.replaceSubrange(0..<Self.headerSize, with: header)
             return RecordedWAV(
                 data: data,
-                seconds: Double(frames) / Double(sampleRate),
+                seconds: Double(frames) / Double(Self.outputSampleRate),
                 emittedSegments: emitted,
                 tailData: tailData,
                 tailPreviewPcm16: tailPreviewPcm16
@@ -431,12 +487,14 @@ final class WAVCapture: @unchecked Sendable {
         let clampedEnd = max(clampedStart, min(frames, endFrame))
         let frameCount = clampedEnd - clampedStart
         guard frameCount > 0 else { return nil }
-        let frameBytes = channels * MemoryLayout<Float>.size
-        let startByte = headerSize + clampedStart * frameBytes
-        let endByte = headerSize + clampedEnd * frameBytes
+        let frameBytes = Self.outputChannels * MemoryLayout<Float>.size
+        let startByte = Self.headerSize + clampedStart * frameBytes
+        let endByte = Self.headerSize + clampedEnd * frameBytes
         guard endByte <= data.count, endByte > startByte else { return nil }
-        var wav = makeHeader(frameCount: frameCount, pcmByteCount: endByte - startByte)
-        wav.append(data.subdata(in: startByte..<endByte))
+        let pcmByteCount = endByte - startByte
+        var wav = Data(capacity: Self.headerSize + pcmByteCount)
+        wav.append(makeHeader(frameCount: frameCount, pcmByteCount: pcmByteCount))
+        wav.append(data[startByte..<endByte])
         return wav
     }
 
@@ -446,25 +504,18 @@ final class WAVCapture: @unchecked Sendable {
             var littleEndian = number.littleEndian
             withUnsafeBytes(of: &littleEndian) { header.append(contentsOf: $0) }
         }
-        let block = UInt16(channels * MemoryLayout<Float>.size)
+        let block = UInt16(Self.outputChannels * MemoryLayout<Float>.size)
         header.append(contentsOf: "RIFF".utf8)
-        integer(UInt32(headerSize + pcmByteCount - 8))
+        integer(UInt32(Self.headerSize + pcmByteCount - 8))
         header.append(contentsOf: "WAVEfmt ".utf8)
-        integer(UInt32(channels > 2 ? 40 : 18))
-        integer(UInt16(channels > 2 ? 0xfffe : 3))
-        integer(UInt16(channels))
-        integer(sampleRate)
-        integer(sampleRate * UInt32(block))
+        integer(UInt32(18))
+        integer(UInt16(3))
+        integer(UInt16(Self.outputChannels))
+        integer(Self.outputSampleRate)
+        integer(Self.outputSampleRate * UInt32(block))
         integer(block)
         integer(UInt16(32))
-        if channels > 2 {
-            integer(UInt16(22))
-            integer(UInt16(32))
-            integer(UInt32(0)) // The input may not have a speaker-position channel mask.
-            header.append(contentsOf: [3, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113])
-        } else {
-            integer(UInt16(0))
-        }
+        integer(UInt16(0))
         header.append(contentsOf: "fact".utf8)
         integer(UInt32(4))
         integer(UInt32(frameCount))
@@ -474,7 +525,165 @@ final class WAVCapture: @unchecked Sendable {
     }
 }
 
+/// Equal-weight multi-channel to mono Float32 downmix covering both interleaved and non-interleaved Float32/Int16 buffers.
+private func downmixBufferToMonoFloat(_ input: AVAudioPCMBuffer, into dst: UnsafeMutablePointer<Float>, frameCount: Int) -> Bool {
+    guard frameCount >= 0, frameCount <= Int(input.frameLength) else { return false }
+    if frameCount == 0 { return true }
+    let channels = Int(input.format.channelCount)
+    guard channels > 0 else { return false }
+
+    switch input.format.commonFormat {
+    case .pcmFormatFloat32:
+        guard let channelData = input.floatChannelData else { return false }
+        if channels == 1 {
+            dst.update(from: channelData[0], count: frameCount)
+            return true
+        }
+        let invChannels = 1.0 / Float(channels)
+        if input.format.isInterleaved {
+            let interleaved = channelData[0]
+            for frame in 0..<frameCount {
+                let base = frame * channels
+                var sum: Float = 0.0
+                for channel in 0..<channels {
+                    sum += interleaved[base + channel]
+                }
+                dst[frame] = sum * invChannels
+            }
+        } else {
+            for frame in 0..<frameCount { dst[frame] = 0.0 }
+            for channel in 0..<channels {
+                let source = channelData[channel]
+                for frame in 0..<frameCount {
+                    dst[frame] += source[frame]
+                }
+            }
+            for frame in 0..<frameCount {
+                dst[frame] *= invChannels
+            }
+        }
+        return true
+
+    case .pcmFormatInt16:
+        guard let channelData = input.int16ChannelData else { return false }
+        let invScale = 1.0 / (Float(channels) * 32768.0)
+        if channels == 1 {
+            let source = channelData[0]
+            for frame in 0..<frameCount {
+                dst[frame] = Float(source[frame]) * invScale
+            }
+            return true
+        }
+        if input.format.isInterleaved {
+            let interleaved = channelData[0]
+            for frame in 0..<frameCount {
+                let base = frame * channels
+                var sum: Float = 0.0
+                for channel in 0..<channels {
+                    sum += Float(interleaved[base + channel])
+                }
+                dst[frame] = sum * invScale
+            }
+        } else {
+            for frame in 0..<frameCount { dst[frame] = 0.0 }
+            for channel in 0..<channels {
+                let source = channelData[channel]
+                for frame in 0..<frameCount {
+                    dst[frame] += Float(source[frame])
+                }
+            }
+            for frame in 0..<frameCount {
+                dst[frame] *= invScale
+            }
+        }
+        return true
+
+    default:
+        return false
+    }
+}
+
 public enum AudioArchiver {
+    private static func convertChunksTo16kMonoFloat(
+        inputFormat: AVAudioFormat,
+        readChunk: (AVAudioFrameCount) throws -> AVAudioPCMBuffer?,
+        consume: (AVAudioPCMBuffer) throws -> Void
+    ) throws -> AVAudioFrameCount {
+        let targetSampleRate = Double(WAVCapture.outputSampleRate)
+        let targetChannels = AVAudioChannelCount(WAVCapture.outputChannels)
+        guard inputFormat.sampleRate.isFinite, inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw EngineError(message: "音频格式无法读取。")
+        }
+        guard let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: targetSampleRate, channels: targetChannels, interleaved: false) else {
+            throw EngineError(message: "音频转换初始化失败。")
+        }
+        let chunkFrames: AVAudioFrameCount = 32768
+        let converterInputFormat: AVAudioFormat
+        let downmixBuffer: AVAudioPCMBuffer?
+        if inputFormat.channelCount > targetChannels {
+            guard let monoFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: inputFormat.sampleRate, channels: targetChannels, interleaved: false),
+                  let monoBuf = AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: chunkFrames) else {
+                throw EngineError(message: "音频转换初始化失败。")
+            }
+            converterInputFormat = monoFmt
+            downmixBuffer = monoBuf
+        } else {
+            converterInputFormat = inputFormat
+            downmixBuffer = nil
+        }
+        guard let converter = AVAudioConverter(from: converterInputFormat, to: pcmFormat),
+              let convertBuffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: chunkFrames) else {
+            throw EngineError(message: "音频转换缓冲区分配失败。")
+        }
+
+        var totalFramesWritten: AVAudioFrameCount = 0
+        var eof = false
+        while true {
+            convertBuffer.frameLength = 0
+            var conversionError: NSError?
+            var readFailure: Error?
+            let status = converter.convert(to: convertBuffer, error: &conversionError) { requestedFrames, outStatus in
+                if eof {
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                do {
+                    if let chunk = try readChunk(min(chunkFrames, requestedFrames)), chunk.frameLength > 0 {
+                        if let downmixBuffer, let dst = downmixBuffer.floatChannelData?[0] {
+                            let count = Int(chunk.frameLength)
+                            guard downmixBufferToMonoFloat(chunk, into: dst, frameCount: count) else {
+                                readFailure = EngineError(message: "不支持的音频通道或采样格式。")
+                                eof = true
+                                outStatus.pointee = .endOfStream
+                                return nil
+                            }
+                            downmixBuffer.frameLength = chunk.frameLength
+                            outStatus.pointee = .haveData
+                            return downmixBuffer
+                        }
+                        outStatus.pointee = .haveData
+                        return chunk
+                    }
+                } catch {
+                    readFailure = error
+                }
+                eof = true
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            if let readFailure { throw readFailure }
+            if status == .error, let conversionError { throw conversionError }
+            if convertBuffer.frameLength > 0 {
+                try consume(convertBuffer)
+                totalFramesWritten += convertBuffer.frameLength
+            }
+            if status == .endOfStream || (eof && convertBuffer.frameLength == 0) {
+                break
+            }
+        }
+        return totalFramesWritten
+    }
+
     private static func writeFLAC(
         inputFormat: AVAudioFormat,
         totalInputFrames: AVAudioFramePosition,
@@ -483,17 +692,13 @@ public enum AudioArchiver {
         guard totalInputFrames > 0 else {
             throw EngineError(message: "录音没有音频帧。")
         }
-        guard let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
-            throw EngineError(message: "音频压缩初始化失败。")
-        }
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("yanmo-archive-\(UUID().uuidString).flac")
         defer { try? FileManager.default.removeItem(at: outputURL) }
 
         let flacSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatFLAC,
-            AVSampleRateKey: 16000,
-            AVNumberOfChannelsKey: 1,
+            AVSampleRateKey: Double(WAVCapture.outputSampleRate),
+            AVNumberOfChannelsKey: WAVCapture.outputChannels,
             AVLinearPCMBitDepthKey: 16,
         ]
 
@@ -501,47 +706,66 @@ public enum AudioArchiver {
         do {
             // Scope AVAudioFile so it deallocates and flushes the FLAC STREAMINFO header before reading.
             let output = try AVAudioFile(forWriting: outputURL, settings: flacSettings)
-            let chunkFrames: AVAudioFrameCount = 32768
-            guard let convertBuffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: chunkFrames) else {
-                throw EngineError(message: "音频压缩缓冲区分配失败。")
-            }
-            var eof = false
-            while true {
-                convertBuffer.frameLength = 0
-                var conversionError: NSError?
-                var readFailure: Error?
-                let status = converter.convert(to: convertBuffer, error: &conversionError) { requestedFrames, outStatus in
-                    if eof {
-                        outStatus.pointee = .endOfStream
-                        return nil
-                    }
-                    do {
-                        if let chunk = try readChunk(min(chunkFrames, requestedFrames)), chunk.frameLength > 0 {
-                            outStatus.pointee = .haveData
-                            return chunk
-                        }
-                    } catch {
-                        readFailure = error
-                    }
-                    eof = true
-                    outStatus.pointee = .endOfStream
-                    return nil
-                }
-                if let readFailure { throw readFailure }
-                if status == .error, let conversionError { throw conversionError }
-                if convertBuffer.frameLength > 0 {
-                    try output.write(from: convertBuffer)
-                    totalFramesWritten += convertBuffer.frameLength
-                }
-                if status == .endOfStream || (eof && convertBuffer.frameLength == 0) {
-                    break
-                }
+            totalFramesWritten = try convertChunksTo16kMonoFloat(inputFormat: inputFormat, readChunk: readChunk) { chunk in
+                try output.write(from: chunk)
             }
         }
         guard totalFramesWritten > 0 else {
             throw EngineError(message: "音频压缩未产生音频帧。")
         }
         return try Data(contentsOf: outputURL)
+    }
+
+    /// Normalize an imported audio file in chunks to 16 kHz mono Float32 WAV with equal-weight downmix and 80 Hz HPF.
+    public static func normalizeImportWAV(from inputURL: URL, to outputURL: URL) throws {
+        let input = try AVAudioFile(forReading: inputURL)
+        guard input.length > 0,
+              input.processingFormat.sampleRate.isFinite,
+              input.processingFormat.sampleRate > 0,
+              input.processingFormat.channelCount > 0 else {
+            throw EngineError(message: "音频格式无法读取，请换一个音频文件。")
+        }
+        guard let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Double(WAVCapture.outputSampleRate),
+            channels: AVAudioChannelCount(WAVCapture.outputChannels),
+            interleaved: false
+        ) else {
+            throw EngineError(message: "音频转换失败。")
+        }
+        let chunkFrames: AVAudioFrameCount = 32768
+        guard let readBuffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: chunkFrames) else {
+            throw EngineError(message: "音频转换缓冲区分配失败。")
+        }
+        var highPass = AudioHighPassFilter(sampleRate: targetFormat.sampleRate)
+        var totalFramesWritten: AVAudioFrameCount = 0
+        do {
+            let output = try AVAudioFile(forWriting: outputURL, settings: targetFormat.settings)
+            totalFramesWritten = try convertChunksTo16kMonoFloat(
+                inputFormat: input.processingFormat,
+                readChunk: { requested in
+                    if input.framePosition >= input.length { return nil }
+                    let remaining = AVAudioFrameCount(max(0, input.length - input.framePosition))
+                    let toRead = min(readBuffer.frameCapacity, min(requested, remaining))
+                    guard toRead > 0 else { return nil }
+                    readBuffer.frameLength = 0
+                    try input.read(into: readBuffer, frameCount: toRead)
+                    return readBuffer.frameLength > 0 ? readBuffer : nil
+                },
+                consume: { chunk in
+                    if let channelData = chunk.floatChannelData?[0] {
+                        highPass.processInPlace(channelData, count: Int(chunk.frameLength))
+                    }
+                    try output.write(from: chunk)
+                }
+            )
+            guard totalFramesWritten > 0 else {
+                throw EngineError(message: "音频转换失败。")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
     }
 
     /// Normalize any AVAudioFile-readable audio into 16 kHz mono 16-bit FLAC for persistent history.

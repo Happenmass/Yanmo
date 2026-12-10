@@ -425,13 +425,19 @@ public final class VoiceSession {
         }
         // Wait until the end of the take has requested its screenshot.
         recording.readyToSave.await();
-        return saveAudio(recording, output);
+        byte[] wav = output.toByteArray();
+        if (wav.length > WAV_HEADER) {
+            new AudioHighPassFilter(SAMPLE_RATE, AudioHighPassFilter.DEFAULT_CUTOFF_HZ)
+                    .processPcm16InPlace(wav, WAV_HEADER, wav.length - WAV_HEADER);
+        }
+        return saveAudio(recording, wav);
     }
 
     private byte[] collectStreaming(Recording recording, BlockingQueue<StreamEvent> segmentQueue)
             throws IOException, InterruptedException {
         AdaptiveVad vad = new AdaptiveVad(SAMPLE_RATE);
-        StreamingAudioStream output = new StreamingAudioStream(vad, segmentQueue);
+        AudioHighPassFilter highPass = new AudioHighPassFilter(SAMPLE_RATE, AudioHighPassFilter.DEFAULT_CUTOFF_HZ);
+        StreamingAudioStream output = new StreamingAudioStream(vad, segmentQueue, highPass);
         output.write(new byte[WAV_HEADER], 0, WAV_HEADER);
         boolean finishSent = false;
         try {
@@ -727,6 +733,8 @@ public final class VoiceSession {
     static final class StreamingAudioStream extends ByteArrayOutputStream {
         private final AdaptiveVad vad;
         private final BlockingQueue<StreamEvent> queue;
+        private final AudioHighPassFilter highPass;
+        private int hpfOffsetBytes = 0;
         private int vadOffsetBytes = 0;
         private int segmentStartByte = 0;
         private int previewCursorByte = 0;
@@ -734,13 +742,26 @@ public final class VoiceSession {
         private boolean segmentSentAny = false;
 
         StreamingAudioStream(AdaptiveVad vad, BlockingQueue<StreamEvent> queue) {
+            this(vad, queue, null);
+        }
+
+        StreamingAudioStream(AdaptiveVad vad, BlockingQueue<StreamEvent> queue, AudioHighPassFilter highPass) {
             this.vad = vad;
             this.queue = queue;
+            this.highPass = highPass;
         }
 
         @Override
         public synchronized void write(byte[] b, int off, int len) {
             super.write(b, off, len);
+            if (highPass != null) {
+                int availablePcm = count - WAV_HEADER - hpfOffsetBytes;
+                int aligned = availablePcm - (availablePcm % FRAME_BYTES);
+                if (aligned > 0) {
+                    highPass.processPcm16InPlace(buf, WAV_HEADER + hpfOffsetBytes, aligned);
+                    hpfOffsetBytes += aligned;
+                }
+            }
             while (count - WAV_HEADER - vadOffsetBytes >= AdaptiveVad.FRAME_PCM_BYTES) {
                 AdaptiveVad.Segment seg = vad.feedPcmFrame(
                         buf, WAV_HEADER + vadOffsetBytes, AdaptiveVad.FRAME_PCM_BYTES, vadOffsetBytes);
@@ -817,7 +838,10 @@ public final class VoiceSession {
     }
 
     private byte[] saveAudio(Recording recording, ByteArrayOutputStream output) {
-        byte[] wav = output.toByteArray();
+        return saveAudio(recording, output.toByteArray());
+    }
+
+    private byte[] saveAudio(Recording recording, byte[] wav) {
         if (wav.length > WAV_HEADER) {
             recording.durationSeconds = (wav.length - WAV_HEADER) / (double) (SAMPLE_RATE * FRAME_BYTES);
             writeHeader(wav);

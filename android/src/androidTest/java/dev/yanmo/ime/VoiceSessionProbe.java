@@ -266,6 +266,7 @@ public final class VoiceSessionProbe extends Instrumentation {
         byte[] wav = Manuscripts.media(context, id, "audio");
         byte[] expectedWav = new byte[44 + pcm.length];
         System.arraycopy(pcm, 0, expectedWav, 44, pcm.length);
+        new AudioHighPassFilter().processPcm16InPlace(expectedWav, 44, pcm.length);
         VoiceSession.writeHeader(expectedWav);
         check(Manuscripts.size(context, id, "audio") == expectedWav.length && Arrays.equals(wav, expectedWav),
                 "SQLite WAV readback differs from captured audio");
