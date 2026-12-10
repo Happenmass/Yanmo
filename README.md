@@ -34,7 +34,7 @@
    > 提示：若已用 Hugging Face CLI 将上述权重拉取到默认缓存目录（`~/.cache/huggingface/hub/`），启动 `AcpmRuntime` 会自动识别就绪，无需重复下载。
 
 3. **安装并打开言墨**
-   - 从 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest)（或[下载页](https://happenmass.github.io/Yanmo/)）下载 `Yanmo-1.0.8-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」并打开。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
+   - 从 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest)（或[下载页](https://happenmass.github.io/Yanmo/)）下载 `Yanmo-1.0.9-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」并打开。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
    - 言墨默认通过 `~/Library/Application Support/acpm-desktop/runtime.json` 同机自动发现 `AcpmRuntime`，无需手填地址和密钥；若刚下载完模型，在引导页点击**「重新检测」**即可显示就绪。
 
 4. **授予权限并开始听写**
@@ -50,7 +50,7 @@
 > 系统要求：Android 9+、`arm64-v8a`；本地端侧听写依赖高通骁龙 NPU（已验证 SM8650 / SM8750 / SM8850 / SM8950 / SM8975，详见 [Qwen3-ASR 安卓 NPU 模型说明](docs/qwen3-asr-qnn-downloads.md)）。
 
 1. **安装言墨 Android**
-   - 前往 [android-v1.15.94-yanmo.25](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.25)（或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases) 最新 `android-v*` 版本）下载 `arm64-v8a` 正式签名 APK 并安装。
+   - 前往 [android-v1.15.94-yanmo.26](https://github.com/Happenmass/Yanmo/releases/tag/android-v1.15.94-yanmo.26)（或 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases) 最新 `android-v*` 版本）下载 `arm64-v8a` 正式签名 APK 并安装。
 
 2. **安装并配置 ACPM 安卓版（AI SDK）**
    - 前往 [acpm Releases](https://github.com/Happenmass/acpm/releases/latest) 下载**与言墨同发布签名**的 `acpm` Android AI SDK APK（建议 `v0.1.3+`）并安装。
@@ -73,6 +73,7 @@
 
 ## 主要功能
 
+- **1.0.9 双端基础音频预处理升级（Mac 与 Android `yanmo.26`）**：Mac 端实时录音、音频导入与 FLAC 归档全面统一为等权多声道混音、16 kHz 31-tap 抗混叠重采样与二阶 80 Hz Butterworth 高通滤波（含非有限样本防毒、实时回调零分配与多帧切段预览连续性加固）；Android 端听写全路径同步接入 80 Hz 高通滤波；三端接入共享契约 `contracts/audio-preprocess-params.json`。
 - **1.0.8 Mac 内置只读 MCP 服务与 yanmo-history Skill**：在「设置 → Agent 接入」新增默认关闭的本机只读 MCP 服务（`127.0.0.1` Streamable HTTP 与 `YanmoBridge --mcp` stdio 代理），提供 7 个只读历史/活动/词库/截屏工具，支持 SQLite v6 + FTS5 trigram / 词库别名扩展检索、按需 ImageIO 截屏缩放裁剪与跨端加密截屏拉取、应用黑名单 SQL 级硬过滤，以及内置 `yanmo-history` Skill 一键安装与自定义修改保护。
 - **1.0.7 Mac SenseVoice 中/英文双路复核与口述延迟优化**：当 `AcpmRuntime` 已安装非流式 CPU ONNX `sensevoice-small` 且主路检测为中文或英文时，自动补充第二路 `SenseVoice Small` 复核候选（流式预览定稿按需取回缓存录音复核，失败或非中英文安全降级）；同步落地 16 kHz 抗混叠重采样、录音起止/归档/截屏与剪贴板恢复异步化、录音期间润色 KV 前缀预热，以及 25 秒 `Enter` / `Command+Enter` 与文稿编辑防抖纠词学习。
 - **1.0.6 双端词库展示按录入时间倒序（Mac 与 Android `yanmo.25`）**：Mac 与 Android 端「词库」页面词条列表改为按录入时间倒序排列（最新录入排在最前），同时保持本地存储顺序、跨端同步元信息与 ASR 热词按命中频次及最近命中排序策略不变。
