@@ -56,7 +56,11 @@ Sound Software 的同签名 Binder 接口读取有明确长度的 WAV 描述符�
 - **[acpm（Android AI SDK）](https://github.com/Happenmass/acpm)**（推荐 `v0.1.3+`）：提供高通 HTP 端侧本地听写与 Binder 推理服务，需使用与言墨一致的发布证书签名；支持 `asrHints` 热词/光标上下文提示及按请求 ID 对照的双端失败诊断（旧版 `0.1.1` 可基础本地听写）。
 - **[acpm-desktop（AcpmRuntime）](https://github.com/Happenmass/acpm-desktop)**（推荐 `v0.1.0+`）：作为局域网 / 自建端到端加密同步仓节点，配合言墨「设置 → 跨设备同步」实现 Mac 与 Android 之间的文稿、音频/截屏附件及词库加密同步。
 
-## 新增功能（`yanmo.23`）
+## 新增功能（`yanmo.27`）
+
+- **全量词库稀疏音近召回（`PhoneticMatcher`，同步 Mac `1.0.10`）**：语音识别完成后对开启文字整理的请求在全量个人词库执行本地拼音模糊匹配、多音字、别名及英文拼写近似召回（Top 1–5 词），仅在命中时追加 `AUDIO_CONTEXT.lexicon_candidates`，未命中保持载荷零新增；同步更新 `engine/polish.txt` 并随 APK 打包 `assets/pinyin-map.json`，跨端验证见 `./android/check-polish.sh` 与 `./android/check-contracts.sh`。
+
+## 历史功能（`yanmo.23`）
 
 - **大屏九键满宽停靠与扩展面板（`widthDp >= 600`）**：九键键盘占满屏幕全宽并左右分栏（62% 九键主区 + 38% 4×3 数字/常用标点扩展面板，支持一键「移左/移右」切换停靠边，默认九键靠右）。
 - **宽窄屏独立布局记忆（「设置 → 键盘布局」）**：默认开启「宽窄屏分开记布局」，窄屏默认 9 键、大屏（`>= 600dp`）默认 26 键，折叠/展开即时切换且两边手动选择互不覆盖；设置页同步提供「大屏九键停靠位置」切换。
