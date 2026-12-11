@@ -419,6 +419,56 @@ public final class AndroidContractsCheck {
         require(afterIds.equals(beforeIds), "Lexicon.sortNewestFirst mutated input list");
     }
 
+    private static void checkPhoneticRecallContract(Path contractsDir) throws Exception {
+        JSONObject contract = new JSONObject(Files.readString(
+                contractsDir.resolve("phonetic-recall-cases.json"), StandardCharsets.UTF_8));
+        require(contract.getInt("maxCandidates") == PhoneticMatcher.MAX_LEXICON_CANDIDATES,
+                "maxCandidates mismatch");
+        PhoneticMatcher matcher;
+        try (var input = Files.newInputStream(Path.of("engine/pinyin-map.json"))) {
+            matcher = PhoneticMatcher.fromStream(input);
+        }
+        JSONArray cases = contract.getJSONArray("cases");
+        require(cases.length() >= 20, "Expected at least 20 phonetic recall cases");
+        for (int i = 0; i < cases.length(); i++) {
+            JSONObject item = cases.getJSONObject(i);
+            String name = item.getString("name");
+            String category = item.optString("category", Lexicon.GLOBAL);
+            JSONArray tArr = item.getJSONArray("transcripts");
+            List<String> transcripts = new ArrayList<>(tArr.length());
+            for (int j = 0; j < tArr.length(); j++) transcripts.add(tArr.getString(j));
+
+            JSONArray lArr = item.getJSONArray("lexicon");
+            List<Lexicon.Entry> lexicon = new ArrayList<>(lArr.length());
+            for (int j = 0; j < lArr.length(); j++) {
+                JSONObject e = lArr.getJSONObject(j);
+                List<String> aliases = new ArrayList<>();
+                JSONArray aArr = e.optJSONArray("aliases");
+                if (aArr != null) {
+                    for (int k = 0; k < aArr.length(); k++) aliases.add(aArr.getString(k));
+                }
+                lexicon.add(new Lexicon.Entry(
+                        String.valueOf(j),
+                        e.getString("term"),
+                        "",
+                        aliases,
+                        e.optString("group", Lexicon.GLOBAL),
+                        e.optLong("matchCount", 0),
+                        e.optLong("lastMatchedAt", 0),
+                        e.optLong("createdAt", 0)));
+            }
+
+            JSONArray eArr = item.getJSONArray("expected");
+            List<String> expected = new ArrayList<>(eArr.length());
+            for (int j = 0; j < eArr.length(); j++) expected.add(eArr.getString(j));
+
+            List<String> actual = matcher.recall(transcripts, lexicon, category);
+            require(expected.equals(actual),
+                    "PhoneticMatcher contract failed for " + name + ": expected " + expected + ", got " + actual);
+        }
+        System.out.println("PASS: android contracts/phonetic-recall-cases.json (" + cases.length() + " cases)");
+    }
+
     public static void main(String[] args) throws Exception {
         Path contractsDir = Path.of(args.length > 0 ? args[0] : "contracts");
         checkAppCategories(contractsDir);
@@ -428,5 +478,6 @@ public final class AndroidContractsCheck {
         checkSyncVectors(contractsDir);
         checkCorrectionDiffSubset(contractsDir);
         checkLexiconGroupContract();
+        checkPhoneticRecallContract(contractsDir);
     }
 }

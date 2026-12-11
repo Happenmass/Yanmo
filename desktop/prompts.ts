@@ -78,21 +78,30 @@ export interface PromptRequestInput extends TaskContextInput {
   text?: string;
   asr_results?: ASRResult[];
   target_language?: Language;
+  lexicon_candidates?: string[];
 }
 
 export function buildPolishPayload(request: PromptRequestInput) {
   const originals = request.user_text
     ? [{ engine_name: '用户编辑正文', transcript: request.user_text }]
     : (request.asr_results?.length ? request.asr_results : [{ transcript: request.text ?? '' }]);
+  const audioContext: {
+    application: { categories: string[]; name: string };
+    background_screen_text: string[];
+    lexicon_candidates?: string[];
+  } = {
+    application: {
+      categories: [request.category || 'general'],
+      name: request.application || '言墨',
+    },
+    background_screen_text: request.background_screen_text ?? [],
+  };
+  if (request.lexicon_candidates && request.lexicon_candidates.length > 0) {
+    audioContext.lexicon_candidates = request.lexicon_candidates;
+  }
   return {
     INSTRUCTION: request.instruction ?? '',
-    AUDIO_CONTEXT: {
-      application: {
-        categories: [request.category || 'general'],
-        name: request.application || '言墨',
-      },
-      background_screen_text: request.background_screen_text ?? [],
-    },
+    AUDIO_CONTEXT: audioContext,
     context: {
       text_before_cursor: (request.before ?? '').slice(-300),
       text_after_cursor: (request.after ?? '').slice(0, 300),

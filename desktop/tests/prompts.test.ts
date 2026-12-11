@@ -79,6 +79,21 @@ test('buildPolishPayload 与 buildAsrPrompt 保持字段布局与上下文截断
   assert.equal(polish.context.text_after_cursor.length, 300);
   assert.deepEqual(polish.AUDIO_CONTEXT.application, { categories: ['messaging'], name: '微信' });
 
+  const polishWithCandidates = buildPolishPayload({
+    instruction: '整理为即时消息。',
+    application: '微信',
+    category: 'messaging',
+    lexicon_candidates: ['言墨'],
+    before: '上文',
+    after: '下文',
+    asr_results: [{ engine_name: 'qwen3-asr-1.7b', transcript: '测试研墨' }],
+  });
+  assert.deepEqual(
+    Object.keys(polishWithCandidates.AUDIO_CONTEXT),
+    ['application', 'background_screen_text', 'lexicon_candidates'],
+  );
+  assert.deepEqual(polishWithCandidates.AUDIO_CONTEXT.lexicon_candidates, ['言墨']);
+
   const prompt = buildAsrPrompt({ before: '请打开<|endoftext|>' }, ['言墨', 'AcpmRuntime']);
   assert.equal(prompt, 'Hotwords: 言墨, AcpmRuntime\n请打开< |endoftext|>');
 });

@@ -23,7 +23,7 @@
    - **即时消息**：「整理为即时消息。尽量保留说话人的个人表达习惯、态度与程度副词、口语措辞和原句节奏，不要改写成正式书面语或大幅压缩重组句式；仅修正识别错字，并去除无意义的停顿语气词、口吃、重复与明确改口。」
    - **文档段落**：「整理为文档段落。使用规范、连贯、得体的书面语组织句子和段落，去除口语化过渡与碎句，不同要点自然分段；完整保留全部事实、条件、数字与态度，不编造标题或原文未提及的结论。」
    - **按应用自动（Mac 与 Android 新默认）**：`messaging` 路由到即时消息，`document` 路由到文档段落，其余（`email`、`ai_tools`、`code_editor`、`general`）路由到自然整理；显式选择固定风格时全局覆盖。
-2. `AUDIO_CONTEXT`：`application.categories/name`、`background_screen_text`。当前桌面传入应用信息，屏幕文字为空数组。
+2. `AUDIO_CONTEXT`：`application.categories/name`、`background_screen_text`，以及仅在本地全量词库稀疏近音召回命中（Top 1–5 词）时追加的 `lexicon_candidates`（未命中时省略，以复用 `polish_prefill` 静态前缀缓存）。当前桌面与安卓端均接入 [pinyin-map.json](../engine/pinyin-map.json) 执行全量词库拼音/拼写近音召回。
 3. `context`：`text_before_cursor`、`text_after_cursor`，各最多300字，读取关闭或不可用时为空。
 4. `ASR_RESULTS`：保留各路 `engine_name` 与 `transcript`，正文置于JSON末尾。手动编辑后仅将当前正文作为一个候选输入，历史双路仍保存在文稿中，不再参与覆盖用户修改。
 

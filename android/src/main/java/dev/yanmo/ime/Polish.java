@@ -17,6 +17,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Arrays;
@@ -38,6 +40,7 @@ final class Polish {
     private static final String KEY_ALIAS = "yanmo-text-api";
     private static final String CIPHER = "AES/GCM/NoPadding";
     private static final String STYLE_KEY = "style";
+    private static volatile PhoneticMatcher cachedMatcher;
 
     static final String STYLE_AUTO = "按应用自动";
     static final String STYLE_NATURAL = "自然整理";
@@ -188,6 +191,7 @@ final class Polish {
         return generate(settings(app).getAll(),
                 () -> app.getAssets().open("polish.txt"),
                 () -> app.getAssets().open("polish-styles.json"),
+                () -> app.getAssets().open("pinyin-map.json"),
                 original, application, group, editor, terms);
     }
 
@@ -197,12 +201,18 @@ final class Polish {
 
     static String generate(Map<String, ?> preferences, PromptAsset asset, String original, String application,
                            String group, EditorContext editor, List<Lexicon.Entry> lexicon) throws Exception {
-        return generate(preferences, asset, new JSONObject(), original, application, group, editor, lexicon);
+        return generate(preferences, asset, new JSONObject(), defaultPinyinAsset(), original, application, group, editor, lexicon);
     }
 
     static String generate(Map<String, ?> preferences, PromptAsset asset, PromptAsset stylesAsset,
                            String original, String application, String group, EditorContext editor,
                            List<Lexicon.Entry> lexicon) throws Exception {
+        return generate(preferences, asset, stylesAsset, defaultPinyinAsset(), original, application, group, editor, lexicon);
+    }
+
+    static String generate(Map<String, ?> preferences, PromptAsset asset, PromptAsset stylesAsset,
+                           PromptAsset pinyinAsset, String original, String application, String group,
+                           EditorContext editor, List<Lexicon.Entry> lexicon) throws Exception {
         if (!Boolean.TRUE.equals(preferences.get("enabled"))) {
             throw new Failure("请先在言墨设置中配置并启用文字处理 API。");
         }
@@ -212,24 +222,48 @@ final class Polish {
         } catch (JSONException failure) {
             throw new Failure("无法读取整理风格配置。");
         }
-        return generate(preferences, asset, styles, original, application, group, editor, lexicon);
+        return generate(preferences, asset, styles, pinyinAsset, original, application, group, editor, lexicon);
+    }
+
+    private static PromptAsset defaultPinyinAsset() {
+        return () -> Files.newInputStream(Path.of("engine/pinyin-map.json"));
+    }
+
+    private static PhoneticMatcher matcherFor(PromptAsset pinyinAsset) throws IOException {
+        PhoneticMatcher cached = cachedMatcher;
+        if (cached != null) return cached;
+        try (InputStream input = pinyinAsset.open()) {
+            PhoneticMatcher loaded = PhoneticMatcher.fromStream(input);
+            cachedMatcher = loaded;
+            return loaded;
+        }
     }
 
     private static String generate(Map<String, ?> preferences, PromptAsset asset, JSONObject styles,
-                                   String original, String application, String group, EditorContext editor,
-                                   List<Lexicon.Entry> lexicon) throws Exception {
+                                   PromptAsset pinyinAsset, String original, String application, String group,
+                                   EditorContext editor, List<Lexicon.Entry> lexicon) throws Exception {
         String category = resolveCategory(application, group);
         Object rawStyle = preferences.get(STYLE_KEY);
         String style = rawStyle instanceof String && STYLES.contains(rawStyle) ? (String) rawStyle : STYLE_AUTO;
         String instruction = instructionFor(style, category, styles);
-        String payload = new JSONStringer().object()
+        List<String> candidates = Collections.emptyList();
+        if (lexicon != null && !lexicon.isEmpty() && pinyinAsset != null) {
+            candidates = matcherFor(pinyinAsset).recall(Collections.singletonList(original), lexicon, category);
+        }
+        JSONStringer audioContext = new JSONStringer().object()
                 .key("INSTRUCTION").value(instruction)
                 .key("AUDIO_CONTEXT").object()
                     .key("application").object()
                         .key("categories").array().value(category).endArray()
                         .key("name").value(application)
                     .endObject()
-                    .key("background_screen_text").array().endArray()
+                    .key("background_screen_text").array().endArray();
+        if (!candidates.isEmpty()) {
+            audioContext.key("lexicon_candidates").array();
+            for (String cand : candidates) audioContext.value(cand);
+            audioContext.endArray();
+        }
+        String payload = audioContext
                 .endObject()
                 .key("context").object()
                     .key("text_before_cursor").value(editor.before)

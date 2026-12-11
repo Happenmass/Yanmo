@@ -33,6 +33,7 @@
 - INSTRUCTION：界面提供的整理风格或排版指令，可能为空。
 - AUDIO_CONTEXT.application：应用名称和类别。
 - AUDIO_CONTEXT.background_screen_text：可见文字，可能为空。
+- AUDIO_CONTEXT.lexicon_candidates：按读音/拼写稀疏召回的可能专名候选，可能为空；仅当语音读音、语境语义均明确吻合时才用于纠正同音错字或大小写/连写，不可将无关或普通实词强行替换。
 - context.text_before_cursor / text_after_cursor：已经存在的光标前后文本。
 - ASR_RESULTS[]：同一段口述的多个候选，含 engine_name 和 transcript。
 

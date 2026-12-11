@@ -19,7 +19,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 "${java_bin}javac" --release 17 -encoding UTF-8 -classpath "$json_jar:$bcprov_jar:$platform" -d "$work" \
-    android/src/main/java/dev/yanmo/ime/{SyncCrypto,SyncModels,AdaptiveVad,AudioHighPassFilter,Lexicon,Polish,EditorContext,CorrectionWindow,VoiceSession,VoiceFailureHistory,LocalAsr,Manuscripts,ScreenCapture}.java \
+    android/src/main/java/dev/yanmo/ime/{SyncCrypto,SyncModels,AdaptiveVad,AudioHighPassFilter,Lexicon,PhoneticMatcher,Polish,EditorContext,CorrectionWindow,VoiceSession,VoiceFailureHistory,LocalAsr,Manuscripts,ScreenCapture}.java \
     android/tools/AndroidContractsCheck.java
 
 "${java_bin}java" -classpath "$work:$json_jar:$bcprov_jar:$platform" dev.yanmo.ime.AndroidContractsCheck contracts

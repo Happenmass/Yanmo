@@ -22,7 +22,7 @@ printf '%s  %s\n' dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac
 original='我想约周四下午三点，please book Room 2A。'
 application='contract.editor'
 "${java_bin}javac" --release 17 -encoding UTF-8 -classpath "$json_jar:$platform" -d "$work" \
-    android/src/main/java/dev/yanmo/ime/{Lexicon,Polish,EditorContext,CorrectionWindow}.java android/tools/PolishContract.java
+    android/src/main/java/dev/yanmo/ime/{Lexicon,PhoneticMatcher,Polish,EditorContext,CorrectionWindow}.java android/tools/PolishContract.java
 "${java_bin}java" -classpath "$work:$json_jar:$platform" dev.yanmo.ime.PolishContract "$work" "$original" "$application"
 
 node --import tsx --input-type=module - "$work" "$original" "$application" <<'NODE'
@@ -67,5 +67,34 @@ for (const [label, baseURL] of [
   expectedMsgs[1].content = expectedContent;
   assert.deepEqual(actual, expected, `${label} request differs from desktop TS reference`);
 }
-console.log('PASS: disabled API, desktop TS request parity, exact Chinese/mixed-language output, failure without fallback');
+{
+  const payload = buildPolishPayload({
+    text: '我觉得我们研墨这个效果还需要优化。',
+    application,
+    category: 'ai_tools',
+    lexicon_candidates: ['言墨'],
+  });
+  const expected = {
+    model: 'contract-fixture',
+    messages: [
+      { role: 'system', content: templates.polish },
+      { role: 'user', content: JSON.stringify(payload) },
+    ],
+    temperature: 0,
+    max_tokens: 4096,
+  };
+  const actual = JSON.parse(readFileSync(join(work, 'recalled.json'), 'utf8'));
+  const actualContent = JSON.parse(actual.messages[1].content);
+  const expectedContent = JSON.parse(expected.messages[1].content);
+  assert.deepEqual(Object.keys(actualContent), Object.keys(payload), 'recalled payload key order changed');
+  assert.deepEqual(
+    Object.keys(actualContent.AUDIO_CONTEXT),
+    Object.keys(expectedContent.AUDIO_CONTEXT),
+    'recalled AUDIO_CONTEXT key order changed',
+  );
+  actual.messages[1].content = actualContent;
+  expected.messages[1].content = expectedContent;
+  assert.deepEqual(actual, expected, 'recalled request differs from desktop TS reference');
+}
+console.log('PASS: disabled API, desktop TS request parity (incl. lexicon_candidates), exact Chinese/mixed-language output, failure without fallback');
 NODE

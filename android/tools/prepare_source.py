@@ -230,7 +230,7 @@ def main():
     icon.parent.mkdir(exist_ok=True)
     shutil.copyfile(android.parent / "site/assets/logo.png", icon)
     shutil.copytree(android / "src/main/res", src / "res", dirs_exist_ok=True)
-    for name in ("polish.txt", "correction-terms.txt", "polish-styles.json"):
+    for name in ("polish.txt", "correction-terms.txt", "polish-styles.json", "pinyin-map.json"):
         shutil.copyfile(android.parent / "engine" / name, src / "assets" / name)
     java = src / "java/dev/yanmo/ime"
     shutil.copytree(android / "src/main/java/dev/yanmo/ime", java)

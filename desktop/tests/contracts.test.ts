@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasCorrectionDiff } from '../prompts';
+import { PhoneticLexiconEntry, PhoneticMatcher } from '../phonetic';
 import { AUTO_STYLE, resolveEffectiveStyle, TERM_GROUPS } from '../shared';
 import {
   blobAad,
@@ -102,4 +103,27 @@ test('contracts/sync-vectors.json matches sync-crypto derivation and encoding', 
   assert.equal(blobId, vec.blobIdSample.blobId);
   assert.equal(blobAad(keys.vaultId, blobId).toString('utf8'), vec.blobIdSample.blobAadUtf8);
   assert.equal(recordAad(keys.vaultId, 'lexicon', 'rk-1', '01795584812345-0000-dev1', false).toString('utf8'), vec.recordAadSample);
+});
+
+test('contracts/phonetic-recall-cases.json 与 PhoneticMatcher 结果严格一致', () => {
+  const contract = readContract<{
+    maxCandidates: number;
+    cases: Array<{
+      name: string;
+      category: string;
+      transcripts: string[];
+      lexicon: PhoneticLexiconEntry[];
+      expected: string[];
+    }>;
+  }>('phonetic-recall-cases.json');
+  const matcher = PhoneticMatcher.fromPromptsDir(join(root, 'engine'));
+  assert.equal(contract.maxCandidates, 5);
+  assert.ok(contract.cases.length >= 20);
+  for (const item of contract.cases) {
+    assert.deepEqual(
+      matcher.recall(item.transcripts, item.lexicon, item.category),
+      item.expected,
+      item.name,
+    );
+  }
 });

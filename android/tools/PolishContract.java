@@ -55,10 +55,22 @@ public final class PolishContract {
         check(content.equals(Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms)), "Changed mixed-language response");
         JSONObject genericPayload = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
         check(!genericPayload.getJSONObject("AUDIO_CONTEXT").has("lexicon"), "Text API must not receive lexicon entries");
+        check(!genericPayload.getJSONObject("AUDIO_CONTEXT").has("lexicon_candidates"), "Unmatched utterance must omit lexicon_candidates");
         Files.writeString(output.resolve("generic.json"), sent);
         content = "我想预约周四下午三点。";
         check(content.equals(Polish.generate(deepseek, prompt, styles, original, app, Lexicon.GLOBAL, EditorContext.EMPTY, List.of())), "Changed Chinese response");
         Files.writeString(output.resolve("deepseek.json"), sent);
+
+        List<Lexicon.Entry> recallTerms = List.of(
+                new Lexicon.Entry("1", "言墨", Lexicon.AI_TOOLS, 20, 0, 0),
+                new Lexicon.Entry("2", "项目晨星", Lexicon.GLOBAL, 0, 0, 0));
+        Polish.generate(generic, prompt, styles, "我觉得我们研墨这个效果还需要优化。", app,
+                Lexicon.AI_TOOLS, EditorContext.EMPTY, recallTerms);
+        JSONObject recalledPayload = new JSONObject(new JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content"));
+        JSONArray recalledCandidates = recalledPayload.getJSONObject("AUDIO_CONTEXT").getJSONArray("lexicon_candidates");
+        check(recalledCandidates.length() == 1 && "言墨".equals(recalledCandidates.getString(0)),
+                "Expected lexicon_candidates=[\"言墨\"] on homophone hit");
+        Files.writeString(output.resolve("recalled.json"), sent);
 
         status = "length";
         expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
@@ -71,7 +83,7 @@ public final class PolishContract {
         expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
         responseCode = 302;
         expectFailure(() -> Polish.generate(generic, prompt, styles, original, app, Lexicon.AI_TOOLS, editor, terms));
-        check(requests == 7, "Unexpected extra or missing request");
+        check(requests == 8, "Unexpected extra or missing request");
 
         responseCode = 200;
         content = "[\"沈砚\",\"沈砚\",\"原话\",\"无关\"]";

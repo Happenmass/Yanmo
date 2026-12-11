@@ -476,6 +476,7 @@ test('控制器仅向 ASR 发送热词、不向后纠错发送 lexicon 并把归
     assert.equal(context.application, '微信');
     assert.deepEqual(value.inference.requests[0].asr_hotwords, ['言墨']);
     assert.deepEqual(context.lexicon, []);
+    assert.deepEqual(value.inference.requests[0].polish_lexicon?.map(e => e.term), ['言墨']);
 
     const item = value.controller.state.library.manuscripts[0];
     assert.equal(item.hasAudio, true);

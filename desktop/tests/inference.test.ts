@@ -1001,3 +1001,87 @@ test('InferenceService 中英文听写与口述翻译自动运行 SenseVoice 第
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('InferenceService 仅在稀疏音近命中时向 AUDIO_CONTEXT 注入 lexicon_candidates，未命中时复用 polish_prefill 前缀缓存', async () => {
+  const seenPayloads: Array<{ payload: Record<string, unknown>; cacheKey?: string }> = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/v1/chat/prefill') {
+        res.end(JSON.stringify({ cache_key: String(body.cache_key), prompt_tokens: 100 }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        const msgs = body.messages as Array<{ role: string; content: string }>;
+        seenPayloads.push({
+          payload: JSON.parse(msgs[1].content) as Record<string, unknown>,
+          cacheKey: body.prompt_cache_key as string | undefined,
+        });
+        res.end(JSON.stringify({ choices: [{ message: { content: '完成正文' }, finish_reason: 'stop' }] }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    const service = new InferenceService({ promptsDir });
+    const acpm = { mode: 'remote' as const, remoteBaseURL: `http://127.0.0.1:${port}`, asrModel: 'qwen3-asr-1.7b', textModel: 'yanmo-correct-4b-cot', vadEnabled: false };
+    const polishLexicon = [
+      { term: '言墨', group: 'ai_tools', matchCount: 20 },
+      { term: 'AcpmRuntime', group: 'ai_tools', matchCount: 10 },
+    ];
+
+    // 1. Prefill followed by non-matching utterance -> omits lexicon_candidates and reuses prefill cacheKey
+    const hitReq = baseRequest({
+      task_id: 't-miss',
+      acpm,
+      acpmToken: 'tok',
+      acpmTextReady: true,
+      pretranscribed: true,
+      text: '今天天气真好。',
+      polish_lexicon: polishLexicon,
+      context: { application: 'Antigravity', category: 'ai_tools', lexicon: [], before: '', after: '' },
+    });
+    const cacheKey = await service.prefillPolish(hitReq);
+    assert.ok(cacheKey);
+    await service.run(hitReq, undefined, () => {});
+    assert.equal(seenPayloads.length, 1);
+    const missAudioCtx = seenPayloads[0].payload.AUDIO_CONTEXT as Record<string, unknown>;
+    assert.equal(Object.hasOwn(missAudioCtx, 'lexicon'), false);
+    assert.equal(Object.hasOwn(missAudioCtx, 'lexicon_candidates'), false);
+    assert.equal(seenPayloads[0].cacheKey, cacheKey);
+
+    // 2. Matching homophone utterance -> injects lexicon_candidates=['言墨'] and bypasses prefill prefix mismatch cleanly
+    const rescueReq = baseRequest({
+      task_id: 't-hit',
+      acpm,
+      acpmToken: 'tok',
+      acpmTextReady: true,
+      pretranscribed: true,
+      text: '我觉得研墨效果不错。',
+      asr_results: [
+        { engine_name: 'qwen3-asr-1.7b', transcript: '我觉得研墨效果不错。' },
+        { engine_name: 'SenseVoice Small', transcript: '我觉得研磨效果不错。' },
+      ],
+      polish_lexicon: polishLexicon,
+      context: { application: 'Antigravity', category: 'ai_tools', lexicon: [], before: '', after: '' },
+    });
+    const hitCacheKey = await service.prefillPolish(rescueReq);
+    assert.ok(hitCacheKey);
+    await service.run(rescueReq, undefined, () => {});
+    assert.equal(seenPayloads.length, 2);
+    const hitAudioCtx = seenPayloads[1].payload.AUDIO_CONTEXT as Record<string, unknown>;
+    assert.equal(Object.hasOwn(hitAudioCtx, 'lexicon'), false);
+    assert.deepEqual(hitAudioCtx.lexicon_candidates, ['言墨']);
+    assert.equal(seenPayloads[1].cacheKey, 'yanmo-polish');
+  } finally {
+    server.close();
+  }
+});

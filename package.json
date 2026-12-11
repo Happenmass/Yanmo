@@ -45,7 +45,8 @@
           "prompt.txt",
           "translation.txt",
           "correction-terms.txt",
-          "polish-styles.json"
+          "polish-styles.json",
+          "pinyin-map.json"
         ]
       },
       {

@@ -10,6 +10,7 @@ import {
   normalizeAsrLanguage,
 } from './acpm';
 import { applyOnlineProviderBodyOptions } from './online-providers';
+import { PhoneticLexiconEntry, PhoneticMatcher } from './phonetic';
 import {
   buildAsrPrompt,
   buildPolishPayload,
@@ -66,6 +67,7 @@ export interface InferenceTaskPayload {
   style: string;
   archive_audio: boolean;
   asr_hotwords?: string[];
+  polish_lexicon?: PhoneticLexiconEntry[];
   acpm: AcpmSettings;
   acpmToken: string;
   acpmSecondaryAsrReady?: boolean;
@@ -191,6 +193,7 @@ function summarizeModels(models: AcpmModelDTO[]): AcpmModelSummary[] {
 
 export class InferenceService implements InferenceClient {
   private readonly templates: PromptTemplates;
+  private readonly phoneticMatcher: PhoneticMatcher;
   private readonly diagnosticsDir?: string;
   private readonly usage?: InferenceUsageRecorder;
   private readonly archiveAudio?: (audio: TaskAudio | undefined, taskId: string) => Promise<Buffer | undefined>;
@@ -204,6 +207,7 @@ export class InferenceService implements InferenceClient {
 
   constructor(options: InferenceServiceOptions) {
     this.templates = loadPromptTemplates(options.promptsDir);
+    this.phoneticMatcher = PhoneticMatcher.fromPromptsDir(options.promptsDir);
     this.diagnosticsDir = options.diagnosticsDir;
     this.usage = options.usage;
     this.archiveAudio = options.archiveAudio;
@@ -1091,7 +1095,17 @@ export class InferenceService implements InferenceClient {
         } else {
           const instruction = this.templates.polishStyles[effectiveStyle]
             ?? polishInstructionForStyle(request.style, request.context.category);
-          const payload = buildPolishPayload({ ...promptBase, instruction });
+          const recallTranscripts = promptBase.user_text
+            ? [promptBase.user_text]
+            : candidates.map(item => item.transcript);
+          const lexiconCandidates = request.polish_lexicon?.length
+            ? this.phoneticMatcher.recall(recallTranscripts, request.polish_lexicon, request.context.category)
+            : [];
+          const payload = buildPolishPayload({
+            ...promptBase,
+            instruction,
+            ...(lexiconCandidates.length > 0 ? { lexicon_candidates: lexiconCandidates } : {}),
+          });
           const prefilled = this.prefilledPolishes.get(request.task_id);
           const cacheKey = (
             prefilled

@@ -23,7 +23,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 "${java_bin}javac" --release 17 -encoding UTF-8 -classpath "$json_jar:$bcprov_jar:$platform" -d "$work" \
-    android/src/main/java/dev/yanmo/ime/{SyncCrypto,SyncHlc,SyncModels,SyncMerge,AcpmSyncClient,SyncPairing,SyncStorage,SyncStore,NsdHubDiscovery,SyncPolicy,SyncJobService,SyncEngine,SyncManager,AdaptiveVad,AudioHighPassFilter,Lexicon,Polish,Manuscripts,EditorContext,CorrectionWindow,LocalAsr,ScreenCapture,VoiceFailureHistory,VoiceSession}.java \
+    android/src/main/java/dev/yanmo/ime/{SyncCrypto,SyncHlc,SyncModels,SyncMerge,AcpmSyncClient,SyncPairing,SyncStorage,SyncStore,NsdHubDiscovery,SyncPolicy,SyncJobService,SyncEngine,SyncManager,AdaptiveVad,AudioHighPassFilter,Lexicon,PhoneticMatcher,Polish,Manuscripts,EditorContext,CorrectionWindow,LocalAsr,ScreenCapture,VoiceFailureHistory,VoiceSession}.java \
     android/tools/SyncContract.java
 
 NODE_PATH="$desktop_repo/node_modules" node --import "$desktop_repo/node_modules/tsx/dist/loader.mjs" - "$work" "$desktop_repo" <<'NODE'

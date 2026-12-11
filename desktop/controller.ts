@@ -606,6 +606,18 @@ export class Controller extends EventEmitter {
       style: task.settings.style,
       archive_audio: task.settings.keepHistory && voice,
       ...(voice ? { asr_hotwords: selectASRHotwords(scope) } : {}),
+      ...((operation === 'dictation' || operation === 'polish') && task.lexicon.length > 0
+        ? {
+          polish_lexicon: task.lexicon.map(entry => ({
+            term: entry.term,
+            aliases: entry.aliases,
+            group: entry.group,
+            matchCount: entry.matchCount,
+            lastMatchedAt: entry.lastMatchedAt,
+            createdAt: entry.createdAt,
+          })),
+        }
+        : {}),
       acpm: task.settings.acpm,
       acpmToken: this.acpmToken,
       acpmSecondaryAsrReady: this.state.acpm.secondaryAsrReady,

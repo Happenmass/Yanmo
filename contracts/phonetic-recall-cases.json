@@ -1,0 +1,233 @@
+{
+  "maxCandidates": 5,
+  "cases": [
+    {
+      "name": "yanmo_dual_homophone_rescue",
+      "category": "ai_tools",
+      "transcripts": [
+        "我觉得我们研墨这个效果还需要再继续优化一下。",
+        "我觉得我们研磨这个效果还需要再继续优化一下。"
+      ],
+      "lexicon": [
+        { "term": "言墨", "group": "ai_tools", "matchCount": 20, "lastMatchedAt": 200, "createdAt": 100 },
+        { "term": "热词", "group": "ai_tools", "matchCount": 5, "lastMatchedAt": 150, "createdAt": 100 },
+        { "term": "悦贤里", "group": "messaging", "matchCount": 3, "lastMatchedAt": 120, "createdAt": 100 }
+      ],
+      "expected": ["言墨"]
+    },
+    {
+      "name": "ab2_person_name_zeying",
+      "category": "messaging",
+      "transcripts": ["下午两点你联系一下泽英，确认那批钢瓶的结算。"],
+      "lexicon": [
+        { "term": "则英", "group": "messaging", "matchCount": 5 },
+        { "term": "晓慧", "group": "messaging", "matchCount": 4 }
+      ],
+      "expected": ["则英"]
+    },
+    {
+      "name": "ab2_person_name_xiaohui_zhangsha_yuexianli_zhumeihua",
+      "category": "messaging",
+      "transcripts": [
+        "你把表格给小惠和张莎，明天在越贤里发给猪梅花。"
+      ],
+      "lexicon": [
+        { "term": "晓慧", "group": "messaging", "matchCount": 1 },
+        { "term": "章莎", "group": "messaging", "matchCount": 1 },
+        { "term": "悦贤里", "group": "messaging", "matchCount": 1 },
+        { "term": "朱梅花", "group": "messaging", "matchCount": 1 }
+      ],
+      "expected": ["悦贤里", "晓慧", "朱梅花", "章莎"]
+    },
+    {
+      "name": "ab2_work_terms_fuxie_liushi_reci_zhongkongtai_likou",
+      "category": "ai_tools",
+      "transcripts": [
+        "打开中空台用留诗看下热瓷复写，再去立扣找送气公。"
+      ],
+      "lexicon": [
+        { "term": "中控台", "group": "ai_tools", "matchCount": 10 },
+        { "term": "流式", "group": "ai_tools", "matchCount": 9 },
+        { "term": "热词", "group": "ai_tools", "matchCount": 8 },
+        { "term": "覆写", "group": "ai_tools", "matchCount": 7 },
+        { "term": "力扣", "group": "ai_tools", "matchCount": 6 },
+        { "term": "送气工", "group": "ai_tools", "matchCount": 5 }
+      ],
+      "expected": ["中控台", "流式", "热词", "覆写", "力扣"]
+    },
+    {
+      "name": "shixian_guanli_shorthand_or_homophone",
+      "category": "ai_tools",
+      "transcripts": ["把年末的实现管理逻辑改一下。"],
+      "lexicon": [
+        { "term": "言墨", "group": "ai_tools", "matchCount": 10 },
+        { "term": "实线管理", "group": "ai_tools", "matchCount": 8 }
+      ],
+      "expected": ["实线管理"]
+    },
+    {
+      "name": "fuzzy_mandarin_pin_ping_xinping",
+      "category": "ai_tools",
+      "transcripts": ["今天我们测试一下这个新瓶的显示效果。"],
+      "lexicon": [
+        { "term": "新屏", "group": "ai_tools", "matchCount": 3 }
+      ],
+      "expected": ["新屏"]
+    },
+    {
+      "name": "fuzzy_mandarin_cheng_chen_name",
+      "category": "messaging",
+      "transcripts": ["你把发票先转给陈宇彤对一下。"],
+      "lexicon": [
+        { "term": "程雨桐", "group": "messaging", "matchCount": 2 }
+      ],
+      "expected": ["程雨桐"]
+    },
+    {
+      "name": "polyphone_jiaoyuan_vs_xiaoyuan",
+      "category": "document",
+      "transcripts": ["筒体焊后先教员，再登记最大直径差。"],
+      "lexicon": [
+        { "term": "校圆", "group": "document", "matchCount": 2 }
+      ],
+      "expected": ["校圆"]
+    },
+    {
+      "name": "polyphone_shan_surname",
+      "category": "messaging",
+      "transcripts": ["下午找山老师确认一下排课表。"],
+      "lexicon": [
+        { "term": "单老师", "group": "messaging", "matchCount": 2 }
+      ],
+      "expected": ["单老师"]
+    },
+    {
+      "name": "alias_exact_substring_recall_claude_code",
+      "category": "ai_tools",
+      "transcripts": ["今天晚上把这段脚本交给克劳德去跑。"],
+      "lexicon": [
+        { "term": "Claude Code", "aliases": ["克劳德"], "group": "ai_tools", "matchCount": 5 }
+      ],
+      "expected": ["Claude Code"]
+    },
+    {
+      "name": "latin_spaced_tokens_cutflow_acpm_fastapi",
+      "category": "ai_tools",
+      "transcripts": ["我们在 Cut Flow 里用 a cpm 跑 fast api 服务。"],
+      "lexicon": [
+        { "term": "CutFlow", "group": "ai_tools", "matchCount": 9 },
+        { "term": "ACPM", "group": "ai_tools", "matchCount": 8 },
+        { "term": "FastAPI", "group": "ai_tools", "matchCount": 7 }
+      ],
+      "expected": ["CutFlow", "ACPM", "FastAPI"]
+    },
+    {
+      "name": "latin_edit_distance_omax_to_omux_and_pollentry_to_pollentrie",
+      "category": "ai_tools",
+      "transcripts": ["把 Omax 和 Pollen Try 的日志开出来。"],
+      "lexicon": [
+        { "term": "Omux", "group": "ai_tools", "matchCount": 5 },
+        { "term": "PollenTrie", "group": "ai_tools", "matchCount": 4 }
+      ],
+      "expected": ["Omux", "PollenTrie"]
+    },
+    {
+      "name": "latin_exact_case_skip",
+      "category": "ai_tools",
+      "transcripts": ["把 CutFlow 的配置发到 ACPM。"],
+      "lexicon": [
+        { "term": "CutFlow", "group": "ai_tools", "matchCount": 10 },
+        { "term": "ACPM", "group": "ai_tools", "matchCount": 10 }
+      ],
+      "expected": []
+    },
+    {
+      "name": "latin_case_mismatch_still_recalled",
+      "category": "ai_tools",
+      "transcripts": ["我们在用 acpm 和 acpm runtime 测试。"],
+      "lexicon": [
+        { "term": "ACPM", "group": "ai_tools", "matchCount": 10 },
+        { "term": "AcpmRuntime", "group": "ai_tools", "matchCount": 9 }
+      ],
+      "expected": ["ACPM", "AcpmRuntime"]
+    },
+    {
+      "name": "already_exact_everywhere_cjk_skipped",
+      "category": "ai_tools",
+      "transcripts": [
+        "我觉得我们言墨这个效果非常好。",
+        "我觉得我们言墨这个效果非常好"
+      ],
+      "lexicon": [
+        { "term": "言墨", "group": "ai_tools", "matchCount": 20 }
+      ],
+      "expected": []
+    },
+    {
+      "name": "dual_path_partial_mismatch_not_skipped",
+      "category": "ai_tools",
+      "transcripts": [
+        "我觉得研墨这个效果还需要优化。",
+        "我觉得言墨这个效果还需要优化。"
+      ],
+      "lexicon": [
+        { "term": "言墨", "group": "ai_tools", "matchCount": 20 }
+      ],
+      "expected": ["言墨"]
+    },
+    {
+      "name": "unrelated_utterance_returns_empty_sparse",
+      "category": "general",
+      "transcripts": ["今天天气真不错，我们下午三点去买杯咖啡顺便散散步。"],
+      "lexicon": [
+        { "term": "言墨", "group": "ai_tools", "matchCount": 20 },
+        { "term": "CutFlow", "group": "ai_tools", "matchCount": 15 },
+        { "term": "悦贤里", "group": "messaging", "matchCount": 10 },
+        { "term": "AcpmRuntime", "group": "global", "matchCount": 8 }
+      ],
+      "expected": []
+    },
+    {
+      "name": "cross_group_fallback_beyond_64_hotword_limit",
+      "category": "messaging",
+      "transcripts": ["顺便把研墨那条流程也跑一遍。"],
+      "lexicon": [
+        { "term": "言墨", "group": "ai_tools", "matchCount": 2 }
+      ],
+      "expected": ["言墨"]
+    },
+    {
+      "name": "group_priority_tiebreak_and_cap_5",
+      "category": "messaging",
+      "transcripts": ["今天测试泽英这个词。"],
+      "lexicon": [
+        { "term": "泽影", "group": "ai_tools", "matchCount": 99 },
+        { "term": "则英", "group": "messaging", "matchCount": 1 },
+        { "term": "泽樱", "group": "global", "matchCount": 50 },
+        { "term": "泽盈", "group": "global", "matchCount": 10 },
+        { "term": "择英", "group": "code_editor", "matchCount": 20 },
+        { "term": "则盈", "group": "document", "matchCount": 30 }
+      ],
+      "expected": ["则英", "泽樱", "泽盈", "泽影", "则盈"]
+    },
+    {
+      "name": "mixed_cjk_latin_spacing_recall",
+      "category": "ai_tools",
+      "transcripts": ["我们这次把 qwen 3 语音和 v21 模型先验证一下。"],
+      "lexicon": [
+        { "term": "Qwen3语音", "group": "ai_tools", "matchCount": 6 },
+        { "term": "V21模型", "group": "ai_tools", "matchCount": 5 }
+      ],
+      "expected": ["Qwen3语音", "V21模型"]
+    },
+    {
+      "name": "three_char_single_syllable_near_miss",
+      "category": "ai_tools",
+      "transcripts": ["把测试机上的实线关理模块打个包。"],
+      "lexicon": [
+        { "term": "实线管理", "group": "ai_tools", "matchCount": 5 }
+      ],
+      "expected": ["实线管理"]
+    }
+  ]
+}

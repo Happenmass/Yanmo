@@ -316,7 +316,7 @@ public final class VoiceSession {
                     });
                     String polished = Polish.generate(app, raw, recording.application,
                             Polish.applicationCategory(recording.application),
-                            recording.context, Collections.emptyList());
+                            recording.context, entries);
                     if (polished.trim().isEmpty()) {
                         failure = "文字 API 返回空结果";
                         recording.failure(stage, "EMPTY_POLISH_REPLY", "");
