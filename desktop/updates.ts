@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const repository = 'Happenmass/Yanmo';
-const releaseAPI = 'https://api.github.com/repos/' + repository + '/releases/latest';
+const releaseAPI = 'https://api.github.com/repos/' + repository + '/releases?per_page=30';
 const releaseSignature = 'identifier "org.yanmo.desktop" and anchor apple generic'
   + ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "299DDXTQH5"';
 const stableVersion = /^v?(\d+)\.(\d+)\.(\d+)$/;
@@ -24,27 +24,70 @@ interface Update {
   size: number;
 }
 
+interface GitHubAsset {
+  name?: string;
+  state?: string;
+  browser_download_url?: string;
+  digest?: string;
+  size?: number;
+}
+
+interface GitHubRelease {
+  tag_name?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GitHubAsset[];
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  for (let index = 0; index < 3; index++) {
+    if (a[index] !== b[index]) return a[index] - b[index];
+  }
+  return 0;
+}
+
 export async function findUpdate(current: string, fetcher: typeof fetch): Promise<Update | undefined> {
+  const installed = stableVersion.exec(current) ?? localVersion.exec(current);
+  if (!installed) throw new UpdateError('GitHub 返回的版本信息无效。');
   const response = await fetcher(releaseAPI, {
     headers: { Accept: 'application/vnd.github+json' }, credentials: 'omit',
     signal: AbortSignal.timeout(20000),
   });
   if (!response.ok) throw new UpdateError('暂时无法检查 GitHub 上的版本，请稍后再试。');
-  const release: { tag_name: string; draft: boolean; prerelease: boolean; assets: {
-    name: string; state: string; browser_download_url: string; digest: string; size: number;
-  }[] } = await response.json();
-  const latest = stableVersion.exec(release?.tag_name);
-  const installed = stableVersion.exec(current) ?? localVersion.exec(current);
-  if (!latest || !installed || release.draft || release.prerelease) throw new UpdateError('GitHub 返回的版本信息无效。');
-  const difference = latest.slice(1).map((part, index) => Number(part) - Number(installed[index + 1])).find(Boolean);
-  if (difference === undefined || difference < 0) return;
+  let releases: unknown;
+  try {
+    releases = await response.json();
+  } catch {
+    throw new UpdateError('GitHub 返回的版本信息无效。');
+  }
+  if (!Array.isArray(releases)) throw new UpdateError('GitHub 返回的版本信息无效。');
 
-  const version = latest.slice(1).join('.');
+  let bestRelease: GitHubRelease | undefined;
+  let bestParts: number[] | undefined;
+  for (const item of releases) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as GitHubRelease;
+    if (candidate.draft || candidate.prerelease || typeof candidate.tag_name !== 'string') continue;
+    const match = stableVersion.exec(candidate.tag_name.trim());
+    if (!match) continue;
+    const parts = match.slice(1).map(Number);
+    if (!bestParts || compareVersions(parts, bestParts) > 0) {
+      bestRelease = candidate;
+      bestParts = parts;
+    }
+  }
+  if (!bestRelease || !bestParts) throw new UpdateError('GitHub 返回的版本信息无效。');
+  const installedParts = installed.slice(1).map(Number);
+  if (compareVersions(bestParts, installedParts) <= 0) return;
+
+  const version = bestParts.join('.');
   const name = 'Yanmo-' + version + '-mac-arm64.zip';
   const url = 'https://github.com/' + repository + '/releases/download/v' + version + '/' + name;
-  const asset = Array.isArray(release.assets) && release.assets.find(item => item.name === name && item.state === 'uploaded');
-  if (!asset || asset.browser_download_url !== url || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)
-      || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > maxDownloadBytes) {
+  const asset = Array.isArray(bestRelease.assets)
+    && bestRelease.assets.find(item => item?.name === name && item?.state === 'uploaded');
+  if (!asset || asset.browser_download_url !== url || typeof asset.digest !== 'string'
+      || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)
+      || !Number.isSafeInteger(asset.size) || !asset.size || asset.size <= 0 || asset.size > maxDownloadBytes) {
     throw new UpdateError('该版本暂时没有可校验的 Mac 安装包。');
   }
   return { version, url, sha256: asset.digest.slice(7), size: asset.size };

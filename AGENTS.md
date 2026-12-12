@@ -16,4 +16,5 @@
 - 不将用户真实口述历史、词典或其他个人数据作为仓库演示数据。
 - 本机与常用设备的开发包沿用正式签名。Mac 主程序和系统桥接保持原 Developer ID 和各自的签名标识，安卓沿用与已装言墨及正式 AI SDK 共用的发布证书。
 - Mac 本地打包用 `npm run package:mac:local -- <序号>`，按公开基础版本递增 `+local.N`。只有用户明确要求发布该版本时才打标签、更新 Release 或公开分发。
+- 发布 GitHub Release 时，Android 须带 `--latest=false`（或确认 `Latest` 指向最新 Mac `vX.Y.Z` Release），保证已装旧版 Mac 与 README `/releases/latest` 入口持续有效。
 - 替换已签名应用包内的文件或重新签名前，必须完整退出该包的主进程与系统桥接；不得保留旧进程热替换签名或资源。更新后须完整启动并实测辅助功能授权、点击和键盘输入；签名校验通过不能代替运行时权限验证。操作步骤见 `docs/electron-mac-2026-10-21.md`。
