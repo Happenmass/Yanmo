@@ -34,7 +34,7 @@
    > 提示：若已用 Hugging Face CLI 将上述权重拉取到默认缓存目录（`~/.cache/huggingface/hub/`），启动 `AcpmRuntime` 会自动识别就绪，无需重复下载。
 
 3. **安装并打开言墨**
-   - 从 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest)（或[下载页](https://happenmass.github.io/Yanmo/)）下载 `Yanmo-1.0.10-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」并打开。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
+   - 从 [GitHub Releases](https://github.com/Happenmass/Yanmo/releases/latest)（或[下载页](https://happenmass.github.io/Yanmo/)）下载 `Yanmo-1.0.11-mac-arm64.zip`，解压后把 `言墨.app` 拖入「应用程序」并打开。从 0.4.5 或更早版本升级时，请完整退出旧版，再替换整个应用。
    - 言墨默认通过 `~/Library/Application Support/acpm-desktop/runtime.json` 同机自动发现 `AcpmRuntime`，无需手填地址和密钥；若刚下载完模型，在引导页点击**「重新检测」**即可显示就绪。
 
 4. **授予权限并开始听写**
@@ -73,6 +73,7 @@
 
 ## 主要功能
 
+- **1.0.11 Mac 流式切段防死锁与更新检查加固**：修复本机推理高负载下 `startAsrStream` / `finishAsrStream` 慢于切段导致的预览排空死锁与跨段串块问题，补齐慢流取消防远端会话泄漏、结束阶段分块异常自动回退无损 WAV 及队列超限保护；同步加固 Mac 应用内更新检查，过滤非 Mac Release 标签并稳定定位最新桌面版本。
 - **1.0.10 双端全量词库稀疏音近召回与提示词对齐（Mac 与 Android `yanmo.27`）**：Mac 与 Android 端接入基于共享 `engine/pinyin-map.json` 的本地拼音模糊匹配、多音字、别名与英文切分/近似拼写召回（`PhoneticMatcher`），突破 ASR 64 词上限，仅在命中（Top 1–5 词）时向 `AUDIO_CONTEXT.lexicon_candidates` 注入候选，未命中零开销并完整复用 `polish_prefill` 前缀缓存；同步对齐 `engine/polish.txt` 训练提示词，并新增跨端契约 `contracts/phonetic-recall-cases.json`。
 - **1.0.9 双端基础音频预处理升级（Mac 与 Android `yanmo.26`）**：Mac 端实时录音、音频导入与 FLAC 归档全面统一为等权多声道混音、16 kHz 31-tap 抗混叠重采样与二阶 80 Hz Butterworth 高通滤波（含非有限样本防毒、实时回调零分配与多帧切段预览连续性加固）；Android 端听写全路径同步接入 80 Hz 高通滤波；三端接入共享契约 `contracts/audio-preprocess-params.json`。
 - **1.0.8 Mac 内置只读 MCP 服务与 yanmo-history Skill**：在「设置 → Agent 接入」新增默认关闭的本机只读 MCP 服务（`127.0.0.1` Streamable HTTP 与 `YanmoBridge --mcp` stdio 代理），提供 7 个只读历史/活动/词库/截屏工具，支持 SQLite v6 + FTS5 trigram / 词库别名扩展检索、按需 ImageIO 截屏缩放裁剪与跨端加密截屏拉取、应用黑名单 SQL 级硬过滤，以及内置 `yanmo-history` Skill 一键安装与自定义修改保护。
