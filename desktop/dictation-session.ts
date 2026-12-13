@@ -3,6 +3,8 @@ import { maxAudioBytes, NativeBridge, TaskAudio } from './processes';
 import { joinTranscript, joinTranscriptDelta } from './prompts';
 import { Action, ASRResult, SECONDARY_ASR_MODEL, Settings } from './shared';
 
+const maxPreviewPendingBytes = 1_024_000; // 32 s of 16 kHz 16-bit mono PCM (covers 24 s AdaptiveVad maxSegmentMs)
+
 export interface FinishedRecording {
   path?: string;
   audioBase64?: string;
@@ -52,12 +54,13 @@ export class DictationSession {
 
   private previewEnabled = false;
   private previewSessionId: string | null = null;
+  private previewStartPromise?: Promise<string | null>;
   private previewReady?: Promise<string | null>;
   private previewSegmentIndex = 0;
+  private previewSegmentDropped = false;
   private previewAbort?: AbortController;
   private previewPendingChunks: Buffer[] = [];
   private previewPendingBytes = 0;
-  private previewDraining = false;
   private previewDrainPromise?: Promise<void>;
   private previewFedAudio = false;
   private previewFinishing = false;
@@ -108,28 +111,35 @@ export class DictationSession {
     if (livePreview) {
       this.previewEnabled = true;
       this.previewSegmentIndex = 0;
+      this.previewSegmentDropped = false;
       this.previewAbort = new AbortController();
       this.previewPendingChunks = [];
       this.previewPendingBytes = 0;
-      this.previewReady = this.inference.startAsrStream!(this.host.payload(this.operation), '', this.abort.signal)
+      const startPromise = this.inference.startAsrStream!(this.host.payload(this.operation), '', this.abort.signal)
         .then(res => {
-          this.previewSessionId = res?.sessionId ?? null;
-          if (!res?.sessionId) {
+          const sessionId = res?.sessionId ?? null;
+          if (this.previewClosed) return sessionId;
+          this.previewSessionId = sessionId;
+          if (!sessionId) {
             this.previewEnabled = false;
             this.previewPendingChunks = [];
             this.previewPendingBytes = 0;
-          } else if (this.host.isValid() && this.host.isRecording() && this.previewPendingChunks.length > 0) {
+          } else if (this.canDrainPreview() && this.previewPendingChunks.length > 0) {
             void this.drainPreviewChunks();
           }
-          return this.previewSessionId;
+          return sessionId;
         })
         .catch(() => {
-          this.previewEnabled = false;
-          this.previewSessionId = null;
-          this.previewPendingChunks = [];
-          this.previewPendingBytes = 0;
+          if (!this.previewClosed) {
+            this.previewEnabled = false;
+            this.previewSessionId = null;
+            this.previewPendingChunks = [];
+            this.previewPendingBytes = 0;
+          }
           return null;
         });
+      this.previewStartPromise = startPromise;
+      this.previewReady = startPromise;
     }
   }
 
@@ -138,16 +148,17 @@ export class DictationSession {
     if (!this.inference.transcribeSegment && !this.inference.finishAsrStream) return;
     this.emittedSegments += 1;
     this.previewSegmentIndex += 1;
+    const segDropped = this.previewSegmentDropped;
+    this.previewSegmentDropped = false;
     const pendingChunks = this.previewPendingChunks.splice(0);
     this.previewPendingBytes = 0;
-    if (tailPreviewPcm16Base64) {
+    if (!segDropped && tailPreviewPcm16Base64) {
       const extra = Buffer.from(tailPreviewPcm16Base64, 'base64');
       if (extra.length) pendingChunks.push(extra);
     }
-    const segTailPcm = pendingChunks.length ? Buffer.concat(pendingChunks) : undefined;
+    const segTailPcm = !segDropped && pendingChunks.length ? Buffer.concat(pendingChunks) : undefined;
     this.previewConfirmed = '';
     this.previewProvisional = '';
-    this.host.onPreviewUpdated(this.original, '');
     const wav = Buffer.from(audioBase64, 'base64');
 
     if (this.previewEnabled && this.inference.finishAsrStream) {
@@ -155,18 +166,19 @@ export class DictationSession {
       const prevDrain = this.previewDrainPromise;
       let releaseNextSegment!: (id: string | null) => void;
       this.previewReady = new Promise<string | null>(resolve => { releaseNextSegment = resolve; });
+      this.host.onPreviewUpdated(this.original, '');
       this.segmentChain = (this.segmentChain ?? Promise.resolve()).then(async () => {
+        let nextSessionId: string | null = null;
         try {
           const sessionId = await prevReady;
           await prevDrain;
           const hadAudio = Boolean(this.previewFedAudio || (segTailPcm?.length ?? 0) > 0);
           this.previewFedAudio = false;
           if (!this.host.isValid() || this.abort.signal.aborted) {
-            releaseNextSegment(null);
             return;
           }
           let finalized = false;
-          if (sessionId && this.previewEnabled && hadAudio) {
+          if (sessionId && this.previewEnabled && hadAudio && !segDropped) {
             try {
               const seg = await this.inference.finishAsrStream!(
                 this.host.payload(this.operation),
@@ -186,35 +198,43 @@ export class DictationSession {
             }
           }
           if (!this.host.isValid() || this.abort.signal.aborted) {
-            releaseNextSegment(null);
             return;
           }
           if (!finalized) {
             await this.handleAudioSegment(wav);
           }
           if (!this.host.isValid() || this.abort.signal.aborted || !sessionId || !this.previewEnabled) {
-            releaseNextSegment(null);
             return;
           }
           if (this.inference.resetAsrStream) {
             try {
               await this.inference.resetAsrStream(this.host.payload(this.operation), sessionId, this.original, this.abort.signal);
-              releaseNextSegment(sessionId);
+              nextSessionId = sessionId;
               return;
             } catch {
-              this.previewEnabled = false;
-              releaseNextSegment(null);
+              this.stopPreviewStream();
               return;
             }
           }
-          releaseNextSegment(sessionId);
-        } catch {
-          releaseNextSegment(null);
+          if (segDropped && hadAudio) {
+            this.stopPreviewStream();
+            return;
+          }
+          nextSessionId = sessionId;
+        } catch (error) {
+          nextSessionId = null;
+          this.stopPreviewStream();
+          if (!this.abort.signal.aborted && this.host.isValid()) {
+            this.streamError ??= error instanceof Error ? error.message : '语音识别失败。';
+          }
+        } finally {
+          releaseNextSegment(nextSessionId);
         }
       });
       return;
     }
 
+    this.host.onPreviewUpdated(this.original, '');
     this.previewAbort?.abort();
     this.previewAbort = new AbortController();
     if (this.previewEnabled && this.inference.resetAsrStream) {
@@ -231,14 +251,25 @@ export class DictationSession {
   onPreviewChunk(segmentIndex: number | undefined, pcm16Base64?: string): void {
     if (!this.host.isValid() || this.recordingFinished || this.abort.signal.aborted || !this.previewEnabled || !pcm16Base64) return;
     if ((segmentIndex ?? 0) !== this.previewSegmentIndex) return;
+    if (this.previewSegmentDropped && this.inference.finishAsrStream) return;
     const chunk = Buffer.from(pcm16Base64, 'base64');
     if (!chunk.length) return;
     this.previewPendingBytes += chunk.length;
     this.previewPendingChunks.push(chunk);
     if (!this.previewFinishing) {
-      while (this.previewPendingBytes > 256_000 && this.previewPendingChunks.length > 1) {
+      let droppedAny = false;
+      while (this.previewPendingBytes > maxPreviewPendingBytes && this.previewPendingChunks.length > 1) {
         const dropped = this.previewPendingChunks.shift()!;
         this.previewPendingBytes -= dropped.length;
+        droppedAny = true;
+      }
+      if (droppedAny) {
+        this.previewSegmentDropped = true;
+        if (this.inference.finishAsrStream) {
+          this.previewPendingChunks = [];
+          this.previewPendingBytes = 0;
+          return;
+        }
       }
       if (this.host.isRecording()) void this.drainPreviewChunks();
     }
@@ -291,13 +322,13 @@ export class DictationSession {
       if (!this.host.isValid()) return;
       const pendingChunks = this.previewPendingChunks.splice(0);
       this.previewPendingBytes = 0;
-      if (tailPreviewPcm16Base64) {
+      if (tailPreviewPcm16Base64 && !this.previewSegmentDropped) {
         const extra = Buffer.from(tailPreviewPcm16Base64, 'base64');
         if (extra.length) pendingChunks.push(extra);
       }
-      const finalTailPcm = pendingChunks.length ? Buffer.concat(pendingChunks) : undefined;
+      const finalTailPcm = !this.previewSegmentDropped && pendingChunks.length ? Buffer.concat(pendingChunks) : undefined;
       const sessionId = await Promise.resolve(this.previewReady).catch(() => null);
-      if (this.host.isValid() && this.previewEnabled && sessionId && (this.previewFedAudio || (finalTailPcm?.length ?? 0) > 0)) {
+      if (this.host.isValid() && this.previewEnabled && !this.previewSegmentDropped && sessionId && (this.previewFedAudio || (finalTailPcm?.length ?? 0) > 0)) {
         try {
           const seg = await this.inference.finishAsrStream!(
             this.host.payload(this.operation),
@@ -388,7 +419,7 @@ export class DictationSession {
     const payload = this.host.payload(this.operation);
     const closePromise = this.previewSessionId
       ? this.inference.closeAsrStream(payload, this.previewSessionId)
-      : Promise.resolve(this.previewReady).then(id => (id ? this.inference.closeAsrStream!(payload, id) : undefined));
+      : Promise.resolve(this.previewStartPromise).then(id => (id ? this.inference.closeAsrStream!(payload, id) : undefined));
     this.previewSessionId = null;
     void closePromise.catch(() => {});
   }
@@ -452,77 +483,76 @@ export class DictationSession {
     }
   }
 
+  private canDrainPreview(): boolean {
+    return Boolean(
+      this.previewEnabled
+      && !this.previewFinishing
+      && !this.abort.signal.aborted
+      && !(this.inference.finishAsrStream && this.previewSegmentDropped)
+      && this.inference.feedAsrStreamChunk
+      && this.host.isValid()
+      && this.host.isRecording(),
+    );
+  }
+
   private drainPreviewChunks(): Promise<void> {
-    if (this.previewDraining || !this.previewEnabled || this.previewFinishing || !this.inference.feedAsrStreamChunk) {
+    if (this.previewDrainPromise || !this.canDrainPreview() || this.previewPendingChunks.length === 0) {
       return this.previewDrainPromise ?? Promise.resolve();
     }
-    this.previewDraining = true;
-    const run = (async () => {
-      try {
-        while (
-          this.previewEnabled
-          && !this.previewFinishing
-          && this.host.isValid()
-          && this.host.isRecording()
-          && this.previewPendingChunks.length > 0
-        ) {
-          const sessionId = await this.previewReady;
-          if (!sessionId || !this.host.isValid() || !this.previewEnabled) {
-            this.previewPendingChunks = [];
-            this.previewPendingBytes = 0;
-            break;
-          }
-          if (this.previewFinishing || !this.host.isRecording()) break;
-          if (this.previewPendingChunks.length === 0) break;
-          const segIdx = this.previewSegmentIndex;
-          const signal = (this.previewAbort ?? this.abort).signal;
-          const combined = Buffer.concat(this.previewPendingChunks.splice(0));
-          this.previewPendingBytes = 0;
-          let res: { confirmedText: string; provisionalText: string } | null = null;
-          try {
-            this.previewFedAudio = true;
-            res = await this.inference.feedAsrStreamChunk!(
-              this.host.payload(this.operation),
-              sessionId,
-              combined.toString('base64'),
-              signal,
-            );
-          } catch {
-            if (signal.aborted || this.abort.signal.aborted || !this.host.isValid() || !this.host.isRecording()) {
-              if (segIdx !== this.previewSegmentIndex && this.previewEnabled && !this.previewFinishing && !this.abort.signal.aborted) {
-                continue;
-              }
-              break;
-            }
-            this.previewEnabled = false;
-            this.previewPendingChunks = [];
-            this.previewPendingBytes = 0;
-            break;
-          }
-          if (this.previewFinishing || segIdx !== this.previewSegmentIndex) break;
-          if (!res || !this.host.isValid() || !this.host.isRecording() || !this.previewEnabled) break;
-          this.previewConfirmed = res.confirmedText;
-          this.previewProvisional = res.provisionalText;
-          this.host.onPreviewUpdated(
-            joinTranscript(this.original, this.previewConfirmed),
-            this.previewProvisional,
-          );
-        }
-      } finally {
-        this.previewDraining = false;
+    const drainSegIdx = this.previewSegmentIndex;
+    const readyPromise = this.previewReady;
+    const run = this.runPreviewDrain(drainSegIdx, readyPromise).finally(() => {
+      if (this.previewDrainPromise === run) {
         this.previewDrainPromise = undefined;
-        if (
-          !this.previewFinishing
-          && this.previewEnabled
-          && this.host.isValid()
-          && this.host.isRecording()
-          && this.previewPendingChunks.length > 0
-        ) {
-          void this.drainPreviewChunks();
-        }
       }
-    })();
+      if (this.canDrainPreview() && this.previewPendingChunks.length > 0) {
+        void this.drainPreviewChunks();
+      }
+    });
     this.previewDrainPromise = run;
     return run;
+  }
+
+  private async runPreviewDrain(drainSegIdx: number, readyPromise?: Promise<string | null>): Promise<void> {
+    while (
+      this.canDrainPreview()
+      && this.previewSegmentIndex === drainSegIdx
+      && this.previewPendingChunks.length > 0
+    ) {
+      const sessionId = await readyPromise;
+      if (this.previewSegmentIndex !== drainSegIdx) break;
+      if (!sessionId || !this.host.isValid() || !this.previewEnabled) {
+        this.previewPendingChunks = [];
+        this.previewPendingBytes = 0;
+        break;
+      }
+      if (!this.canDrainPreview() || this.previewPendingChunks.length === 0) break;
+      const signal = (this.previewAbort ?? this.abort).signal;
+      const combined = Buffer.concat(this.previewPendingChunks.splice(0));
+      this.previewPendingBytes = 0;
+      let res: { confirmedText: string; provisionalText: string } | null = null;
+      try {
+        this.previewFedAudio = true;
+        res = await this.inference.feedAsrStreamChunk!(
+          this.host.payload(this.operation),
+          sessionId,
+          combined.toString('base64'),
+          signal,
+        );
+      } catch {
+        if (signal.aborted || this.abort.signal.aborted || !this.host.isValid()) {
+          break;
+        }
+        this.stopPreviewStream();
+        break;
+      }
+      if (this.previewSegmentIndex !== drainSegIdx || !this.canDrainPreview() || !res) break;
+      this.previewConfirmed = res.confirmedText;
+      this.previewProvisional = res.provisionalText;
+      this.host.onPreviewUpdated(
+        joinTranscript(this.original, this.previewConfirmed),
+        this.previewProvisional,
+      );
+    }
   }
 }

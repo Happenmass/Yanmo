@@ -1362,6 +1362,467 @@ test('drainPreviewChunks 挂起在 previewReady 时调用 finishRecording 不得
   }
 });
 
+test('startAsrStream 慢于第 0 段切段且第 1 段已有分块入队时不得死锁或串段喂块', async () => {
+  const { controller, native, inference, close } = fixture();
+  inference.mode = 'acpm';
+  let releaseStart!: (res: { sessionId: string; model: string }) => void;
+  let releaseFeed!: (res: { confirmedText: string; provisionalText: string }) => void;
+  let markFeedStarted!: () => void;
+  const feedStarted = new Promise<void>(resolve => { markFeedStarted = resolve; });
+  const callOrder: string[] = [];
+  const fedChunks: Buffer[] = [];
+  const finishCalls: { closeAfter?: boolean; pcmBytes: Buffer }[] = [];
+
+  inference.startAsrStream = () => new Promise(resolve => { releaseStart = resolve; });
+  inference.feedAsrStreamChunk = async (_payload, _sessionId, pcm16Base64) => {
+    const bytes = Buffer.from(pcm16Base64, 'base64');
+    fedChunks.push(bytes);
+    callOrder.push(`feed:${bytes.toString('hex')}`);
+    if (fedChunks.length === 1) {
+      markFeedStarted();
+      return await new Promise(resolve => { releaseFeed = resolve; });
+    }
+    return { confirmedText: '第二段进行中', provisionalText: '' };
+  };
+  inference.finishAsrStream = async (_payload, _sessionId, options) => {
+    const pcmBytes = options?.pcm16Base64 ? Buffer.from(options.pcm16Base64, 'base64') : Buffer.alloc(0);
+    finishCalls.push({ closeAfter: options?.closeAfter, pcmBytes });
+    const idx = finishCalls.length - 1;
+    callOrder.push(`finish:${idx}:${pcmBytes.toString('hex')}`);
+    return {
+      text: idx === 0 ? '第一段完成。' : '第二段完成。',
+      engine: 'qwen3-asr-1.7b',
+      language: 'zh',
+      languageSource: 'detected',
+    };
+  };
+  inference.resetAsrStream = async () => {
+    callOrder.push('reset');
+  };
+  inference.run = async (request, _audio, emit) => {
+    inference.requests.push(request);
+    emit({ event: 'transcript', task_id: request.task_id, text: request.text, asr_results: request.asr_results });
+    emit({ event: 'result', task_id: request.task_id, text: request.text, processed: true });
+  };
+  const origCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'record.finish') {
+      return {
+        path: '/slow-start.wav',
+        seconds: 10.0,
+        emittedSegments: 1,
+        tailAudioBase64: Buffer.from('wav-tail').toString('base64'),
+        tailPreviewPcm16Base64: Buffer.from([9, 10]).toString('base64'),
+      };
+    }
+    if (command === 'insert') return { delivery: 'confirmed', name: 'Notes', appKey: 'com.apple.Notes' };
+    return origCall(command, args);
+  };
+
+  try {
+    await controller.perform('dictation', {});
+    const taskId = String(native.arguments.find(c => c.command === 'record.start')?.args.taskId);
+
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    native.emit('audioSegment', {
+      taskId,
+      index: 0,
+      audioBase64: Buffer.from('wav-0').toString('base64'),
+      tailPreviewPcm16Base64: Buffer.from([3, 4]).toString('base64'),
+    });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 1, pcm16Base64: Buffer.from([5, 6]).toString('base64') });
+
+    releaseStart({ sessionId: 'sess-slow-start', model: 'qwen3-asr-1.7b' });
+    await feedStarted;
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 1, pcm16Base64: Buffer.from([7, 8]).toString('base64') });
+    releaseFeed({ confirmedText: '第二段开头', provisionalText: '' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    await Promise.race([
+      controller.finishRecording(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('deadlocked')), 2000)),
+    ]);
+
+    assert.deepEqual(callOrder, [
+      'finish:0:01020304',
+      'reset',
+      'feed:0506',
+      'feed:0708',
+      'finish:1:090a',
+    ]);
+    assert.equal(finishCalls[0].closeAfter, false);
+    assert.equal(finishCalls[1].closeAfter, true);
+    assert.deepEqual(Buffer.concat([...fedChunks, finishCalls[1].pcmBytes]), Buffer.from([5, 6, 7, 8, 9, 10]));
+    assert.equal(controller.state.stage, 'idle');
+    assert.equal(controller.state.draft, '第一段完成。第二段完成。');
+  } finally { await close(); }
+});
+
+test('前一段 finishAsrStream 慢于后续再次切段时不得死锁并严格按段序排空（Seg 0 -> Seg 1 -> Seg 2）', async () => {
+  const { controller, native, inference, close } = fixture();
+  inference.mode = 'acpm';
+  let releaseFinish0!: (res: { text: string; engine: string; language: string; languageSource: 'detected' }) => void;
+  const callOrder: string[] = [];
+  const finishCalls: { closeAfter?: boolean; pcmBytes: Buffer }[] = [];
+  const fedBySeg: Buffer[] = [];
+  let resetCount = 0;
+
+  inference.startAsrStream = async () => ({ sessionId: 'sess-slow-finish', model: 'qwen3-asr-1.7b' });
+  inference.feedAsrStreamChunk = async (_payload, _sessionId, pcm16Base64) => {
+    const bytes = Buffer.from(pcm16Base64, 'base64');
+    fedBySeg.push(bytes);
+    callOrder.push(`feed:${bytes.toString('hex')}`);
+    return { confirmedText: '预览', provisionalText: '' };
+  };
+  inference.finishAsrStream = async (_payload, _sessionId, options) => {
+    const pcmBytes = options?.pcm16Base64 ? Buffer.from(options.pcm16Base64, 'base64') : Buffer.alloc(0);
+    const idx = finishCalls.length;
+    finishCalls.push({ closeAfter: options?.closeAfter, pcmBytes });
+    callOrder.push(`finish:${idx}:${pcmBytes.toString('hex')}`);
+    if (idx === 0) {
+      return await new Promise(resolve => { releaseFinish0 = resolve; });
+    }
+    return {
+      text: idx === 1 ? '第二段完成。' : '第三段完成。',
+      engine: 'qwen3-asr-1.7b',
+      language: 'zh',
+      languageSource: 'detected',
+    };
+  };
+  inference.resetAsrStream = async () => {
+    callOrder.push(`reset:${resetCount++}`);
+  };
+  inference.run = async (request, _audio, emit) => {
+    inference.requests.push(request);
+    emit({ event: 'transcript', task_id: request.task_id, text: request.text, asr_results: request.asr_results });
+    emit({ event: 'result', task_id: request.task_id, text: request.text, processed: true });
+  };
+  const origCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'record.finish') {
+      return {
+        path: '/multi-seg.wav',
+        seconds: 15.0,
+        emittedSegments: 2,
+        tailAudioBase64: Buffer.from('wav-tail').toString('base64'),
+        tailPreviewPcm16Base64: Buffer.from([25, 26]).toString('base64'),
+      };
+    }
+    if (command === 'insert') return { delivery: 'confirmed', name: 'Notes', appKey: 'com.apple.Notes' };
+    return origCall(command, args);
+  };
+
+  try {
+    await controller.perform('dictation', {});
+    const taskId = String(native.arguments.find(c => c.command === 'record.start')?.args.taskId);
+
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    native.emit('audioSegment', { taskId, index: 0, audioBase64: Buffer.from('wav-0').toString('base64') });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 1, pcm16Base64: Buffer.from([11, 12]).toString('base64') });
+    native.emit('audioSegment', {
+      taskId,
+      index: 1,
+      audioBase64: Buffer.from('wav-1').toString('base64'),
+      tailPreviewPcm16Base64: Buffer.from([13, 14]).toString('base64'),
+    });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 2, pcm16Base64: Buffer.from([21, 22]).toString('base64') });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    releaseFinish0({ text: '第一段完成。', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 2, pcm16Base64: Buffer.from([23, 24]).toString('base64') });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    await Promise.race([
+      controller.finishRecording(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('deadlocked')), 2000)),
+    ]);
+
+    assert.deepEqual(callOrder, [
+      'feed:0102',
+      'finish:0:',
+      'reset:0',
+      'finish:1:0b0c0d0e',
+      'reset:1',
+      'feed:1516',
+      'feed:1718',
+      'finish:2:191a',
+    ]);
+    assert.deepEqual(finishCalls[1].pcmBytes, Buffer.from([11, 12, 13, 14]));
+    assert.deepEqual(Buffer.concat([...fedBySeg.slice(1), finishCalls[2].pcmBytes]), Buffer.from([21, 22, 23, 24, 25, 26]));
+    assert.equal(controller.state.stage, 'idle');
+    assert.equal(controller.state.draft, '第一段完成。第二段完成。第三段完成。');
+  } finally { await close(); }
+});
+
+test('慢 startAsrStream 期间切段后 cancel 不得泄漏远端流会话', async () => {
+  const { controller, native, inference, close } = fixture();
+  inference.mode = 'acpm';
+  let releaseStart!: (res: { sessionId: string; model: string }) => void;
+  const closedSessionIds: string[] = [];
+  let feedCalls = 0;
+  let finishCalls = 0;
+
+  inference.startAsrStream = () => new Promise(resolve => { releaseStart = resolve; });
+  inference.feedAsrStreamChunk = async () => {
+    feedCalls += 1;
+    return { confirmedText: '', provisionalText: '' };
+  };
+  inference.finishAsrStream = async () => {
+    finishCalls += 1;
+    return { text: '', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' };
+  };
+  inference.closeAsrStream = async (_payload, sessionId) => {
+    closedSessionIds.push(sessionId);
+  };
+
+  try {
+    await controller.perform('dictation', {});
+    const taskId = String(native.arguments.find(c => c.command === 'record.start')?.args.taskId);
+
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    native.emit('audioSegment', { taskId, index: 0, audioBase64: Buffer.from('wav-0').toString('base64') });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 1, pcm16Base64: Buffer.from([3, 4]).toString('base64') });
+
+    await controller.cancel();
+    releaseStart({ sessionId: 'sess-cancel-leak', model: 'qwen3-asr-1.7b' });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.deepEqual(closedSessionIds, ['sess-cancel-leak']);
+    assert.equal(feedCalls, 0);
+    assert.equal(finishCalls, 0);
+  } finally { await close(); }
+});
+
+test('finishRecording 发起后在途 feedAsrStreamChunk 非取消异常必须禁用流式并回退无损 WAV', async () => {
+  const { controller, native, inference, close } = fixture();
+  inference.mode = 'acpm';
+  let markFeedStarted!: () => void;
+  const feedStarted = new Promise<void>(resolve => { markFeedStarted = resolve; });
+  let rejectFeed!: (err: Error) => void;
+  let markRecordFinishCalled!: () => void;
+  const recordFinishCalled = new Promise<void>(resolve => { markRecordFinishCalled = resolve; });
+  let finishCalls = 0;
+  let closeCalls = 0;
+  let fetchCalls = 0;
+  const wavPayload = Buffer.from('RIFF-full-lossless-wav');
+  let runAudio: unknown;
+
+  inference.startAsrStream = async () => ({ sessionId: 'sess-feed-err', model: 'qwen3-asr-1.7b' });
+  inference.feedAsrStreamChunk = async () => {
+    markFeedStarted();
+    return await new Promise((_resolve, reject) => { rejectFeed = reject; });
+  };
+  inference.finishAsrStream = async () => {
+    finishCalls += 1;
+    return { text: '残缺文本', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' };
+  };
+  inference.closeAsrStream = async () => {
+    closeCalls += 1;
+  };
+  inference.run = async (request, audio, emit) => {
+    inference.requests.push(request);
+    runAudio = audio;
+    emit({ event: 'stage', task_id: request.task_id, stage: 'transcribing' });
+    emit({ event: 'transcript', task_id: request.task_id, text: '完整无损识别结果。', asr_results: [] });
+    emit({ event: 'stage', task_id: request.task_id, stage: 'polishing' });
+    emit({ event: 'result', task_id: request.task_id, text: '完整无损识别结果。', processed: true });
+  };
+  const origCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'record.finish') {
+      markRecordFinishCalled();
+      return { seconds: 2.0, emittedSegments: 0 };
+    }
+    if (command === 'audio.fetch') {
+      fetchCalls += 1;
+      return { audioBase64: wavPayload.toString('base64') };
+    }
+    if (command === 'insert') return { delivery: 'confirmed', name: 'Notes', appKey: 'com.apple.Notes' };
+    return origCall(command, args);
+  };
+
+  try {
+    await controller.perform('dictation', {});
+    const taskId = String(native.arguments.find(c => c.command === 'record.start')?.args.taskId);
+
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2, 3, 4]).toString('base64') });
+    await feedStarted;
+
+    const finishing = controller.finishRecording();
+    await recordFinishCalled;
+    rejectFeed(new Error('503 backend overloaded'));
+    await finishing;
+
+    assert.equal(finishCalls, 0);
+    assert.equal(closeCalls, 1);
+    assert.equal(fetchCalls, 1);
+    assert.equal(inference.requests.length, 1);
+    assert.deepEqual(runAudio, wavPayload);
+    assert.equal(controller.state.draft, '完整无损识别结果。');
+  } finally { await close(); }
+});
+
+test('慢 startAsrStream 导致预览队列超限丢块时该段跳过 finishAsrStream 并回退无损 WAV，下段恢复流式', async () => {
+  const { controller, native, inference, close } = fixture();
+  inference.mode = 'acpm';
+  let releaseStart!: (res: { sessionId: string; model: string }) => void;
+  let markSeg1Fed!: () => void;
+  const seg1Fed = new Promise<void>(resolve => { markSeg1Fed = resolve; });
+  const transcribeWavCalls: Buffer[] = [];
+  const finishCalls: { closeAfter?: boolean; pcmBytes: Buffer }[] = [];
+  let resetCalls = 0;
+
+  inference.startAsrStream = () => new Promise(resolve => { releaseStart = resolve; });
+  inference.feedAsrStreamChunk = async (_payload, _sessionId, pcm16Base64) => {
+    assert.deepEqual(Buffer.from(pcm16Base64, 'base64'), Buffer.from([5, 6]));
+    markSeg1Fed();
+    return { confirmedText: '第二段预览', provisionalText: '' };
+  };
+  inference.transcribeSegment = async (_payload, wav) => {
+    transcribeWavCalls.push(Buffer.from(wav));
+    return { text: '第一段无损识别。', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' };
+  };
+  inference.finishAsrStream = async (_payload, _sessionId, options) => {
+    const pcmBytes = options?.pcm16Base64 ? Buffer.from(options.pcm16Base64, 'base64') : Buffer.alloc(0);
+    finishCalls.push({ closeAfter: options?.closeAfter, pcmBytes });
+    return { text: '第二段流式完成。', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' };
+  };
+  inference.resetAsrStream = async () => {
+    resetCalls += 1;
+  };
+  inference.run = async (request, _audio, emit) => {
+    inference.requests.push(request);
+    emit({ event: 'transcript', task_id: request.task_id, text: request.text, asr_results: request.asr_results });
+    emit({ event: 'result', task_id: request.task_id, text: request.text, processed: true });
+  };
+  const origCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'record.finish') {
+      return {
+        path: '/overflow.wav',
+        seconds: 30.0,
+        emittedSegments: 1,
+        tailAudioBase64: Buffer.from('wav-tail').toString('base64'),
+        tailPreviewPcm16Base64: Buffer.from([7, 8]).toString('base64'),
+      };
+    }
+    if (command === 'insert') return { delivery: 'confirmed', name: 'Notes', appKey: 'com.apple.Notes' };
+    return origCall(command, args);
+  };
+
+  try {
+    await controller.perform('dictation', {});
+    const taskId = String(native.arguments.find(c => c.command === 'record.start')?.args.taskId);
+
+    const bigChunk = Buffer.alloc(600_000, 1).toString('base64');
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: bigChunk });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: bigChunk });
+    native.emit('audioSegment', {
+      taskId,
+      index: 0,
+      audioBase64: Buffer.from('wav-seg0-full').toString('base64'),
+      tailPreviewPcm16Base64: Buffer.from([3, 4]).toString('base64'),
+    });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 1, pcm16Base64: Buffer.from([5, 6]).toString('base64') });
+
+    releaseStart({ sessionId: 'sess-overflow', model: 'qwen3-asr-1.7b' });
+    await seg1Fed;
+    await controller.finishRecording();
+
+    assert.deepEqual(transcribeWavCalls, [Buffer.from('wav-seg0-full')]);
+    assert.equal(resetCalls, 1);
+    assert.equal(finishCalls.length, 1);
+    assert.equal(finishCalls[0].closeAfter, true);
+    assert.deepEqual(finishCalls[0].pcmBytes, Buffer.from([7, 8]));
+    assert.equal(controller.state.draft, '第一段无损识别。第二段流式完成。');
+  } finally { await close(); }
+});
+
+test('resetAsrStream 失败时不得死锁、应立即关闭远端流并让后续段回退 WAV', async () => {
+  const { controller, native, inference, close } = fixture();
+  inference.mode = 'acpm';
+  let markFirstFeedDone!: () => void;
+  const firstFeedDone = new Promise<void>(resolve => { markFirstFeedDone = resolve; });
+  let markResetFailed!: () => void;
+  const resetFailed = new Promise<void>(resolve => { markResetFailed = resolve; });
+  let closeCalls = 0;
+  let feedCalls = 0;
+  const finishCalls: number[] = [];
+  const transcribeWavs: Buffer[] = [];
+
+  inference.startAsrStream = async () => ({ sessionId: 'sess-reset-fail', model: 'qwen3-asr-1.7b' });
+  inference.feedAsrStreamChunk = async () => {
+    feedCalls += 1;
+    markFirstFeedDone();
+    return { confirmedText: '第一段预览', provisionalText: '' };
+  };
+  inference.finishAsrStream = async () => {
+    finishCalls.push(finishCalls.length);
+    return { text: '第一段完成。', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' };
+  };
+  inference.resetAsrStream = async () => {
+    try {
+      throw new Error('reset failed');
+    } finally {
+      markResetFailed();
+    }
+  };
+  inference.closeAsrStream = async () => {
+    closeCalls += 1;
+  };
+  inference.transcribeSegment = async (_payload, wav) => {
+    transcribeWavs.push(Buffer.from(wav));
+    return { text: '第二段兜底。', engine: 'qwen3-asr-1.7b', language: 'zh', languageSource: 'detected' };
+  };
+  inference.run = async (request, _audio, emit) => {
+    inference.requests.push(request);
+    emit({ event: 'transcript', task_id: request.task_id, text: request.text, asr_results: request.asr_results });
+    emit({ event: 'result', task_id: request.task_id, text: request.text, processed: true });
+  };
+  const origCall = native.call.bind(native);
+  native.call = async (command, args = {}) => {
+    if (command === 'record.finish') {
+      return {
+        path: '/reset-fail.wav',
+        seconds: 8.0,
+        emittedSegments: 1,
+        tailAudioBase64: Buffer.from('wav-seg1-tail').toString('base64'),
+      };
+    }
+    if (command === 'insert') return { delivery: 'confirmed', name: 'Notes', appKey: 'com.apple.Notes' };
+    return origCall(command, args);
+  };
+
+  try {
+    await controller.perform('dictation', {});
+    const taskId = String(native.arguments.find(c => c.command === 'record.start')?.args.taskId);
+
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 0, pcm16Base64: Buffer.from([1, 2]).toString('base64') });
+    await firstFeedDone;
+    native.emit('audioSegment', { taskId, index: 0, audioBase64: Buffer.from('wav-seg0').toString('base64') });
+    native.emit('audioPreviewChunk', { taskId, segmentIndex: 1, pcm16Base64: Buffer.from([3, 4]).toString('base64') });
+
+    await resetFailed;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(closeCalls, 1);
+
+    await Promise.race([
+      controller.finishRecording(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('deadlocked')), 2000)),
+    ]);
+
+    assert.equal(feedCalls, 1);
+    assert.deepEqual(finishCalls, [0]);
+    assert.equal(closeCalls, 1);
+    assert.deepEqual(transcribeWavs, [Buffer.from('wav-seg1-tail')]);
+    assert.equal(controller.state.stage, 'idle');
+    assert.equal(controller.state.draft, '第一段完成。第二段兜底。');
+  } finally { await close(); }
+});
+
 test('finishRecording 发起后在 record.finish 返回前到达的 audioSegment 不得丢弃', async () => {
   const { controller, native, inference, close } = fixture();
   inference.mode = 'online';
